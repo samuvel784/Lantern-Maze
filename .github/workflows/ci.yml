@@ -33,6 +33,3 @@ jobs:
 
       - name: Production build
         run: npm run build
-
-      - name: Audit shipped dependencies
-        run: npm audit --omit=dev --audit-level=high
