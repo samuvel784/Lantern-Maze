@@ -15,6 +15,9 @@
 ### Removed
 - Photo Mode, near-exit proximity cues, and the sealed-exit relic proximity hint.
 
+### Security
+- Pinned the build-time `glob` dependency to a patched release (overrides in `package.json`), clearing the reported `glob`/`minimatch` advisories; `npm audit` now reports zero vulnerabilities.
+
 ## 1.1.0 — December 15, 2026
 
 ### Added

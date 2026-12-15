@@ -30,6 +30,9 @@
     "three": "^0.187.0",
     "ws": "^8.18.0"
   },
+  "overrides": {
+    "glob": "14.0.6"
+  },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261201.1",
     "@tailwindcss/vite": "^4.3.3",
