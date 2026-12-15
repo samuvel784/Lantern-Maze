@@ -738,6 +738,7 @@ export class GameEngine {
         this.loadMazeScene(this.activeMaze, settings.graphicsQuality, this.activeRules);
         if (this.mode === 'lobbyDiorama') {
           this.lobbyFrontLight.visible = true;
+          this.mazeRenderer?.setStartBoardLobbyView(true);
         }
       } else {
         this.setAtmosphereRules(this.activeRules);
@@ -886,6 +887,7 @@ export class GameEngine {
   ): void {
     const mazeChanged = !this.activeMaze || this.activeMaze.id !== maze.id;
     this.mode = 'backdrop';
+    this.sceneManager.setLanternOnlyLighting(false);
     this.resetGateIntro();
     this.paused = false;
     this.soloCompleted = false;
@@ -925,6 +927,7 @@ export class GameEngine {
       this.setAtmosphereRules(rules);
       this.audio.setAmbientProfile(maze.ambientProfile);
     }
+    this.mazeRenderer?.setStartBoardLobbyView(false);
   }
 
   enterLobbyDiorama(
@@ -941,6 +944,7 @@ export class GameEngine {
     const wasInRun = this.mode === 'solo' || this.mode === 'multiplayer';
     const mazeChanged = !this.activeMaze || this.activeMaze.id !== maze.id;
     this.mode = 'lobbyDiorama';
+    this.sceneManager.setLanternOnlyLighting(false);
     this.resetGateIntro();
     if (wasInRun) this.audio.playGateClose();
     this.paused = false;
@@ -974,6 +978,7 @@ export class GameEngine {
       this.activeRules.ghostEnabled === rules.ghostEnabled
     ) {
       this.syncLobbyDioramaSquad(squadPlayers, localName, localColorIndex, localCharacterId);
+      this.mazeRenderer?.setStartBoardLobbyView(true);
       return;
     }
 
@@ -1003,6 +1008,7 @@ export class GameEngine {
     this.lobbyPlayerYaw = Math.PI;
 
     this.createLobbyEntranceBarrier(maze);
+    this.mazeRenderer?.setStartBoardLobbyView(true);
     this.syncLobbyDioramaSquad(squadPlayers, localName, localColorIndex, localCharacterId);
   }
 
@@ -1338,6 +1344,7 @@ export class GameEngine {
     );
     this.mode = 'preparing';
     this.paused = true;
+    this.sceneManager.setLanternOnlyLighting(false);
     this.removeLobbyEntranceBarrier();
     this.localLobbyAvatar = null;
     this.playerController.setPaused(true);
@@ -1469,6 +1476,8 @@ export class GameEngine {
     }
 
     this.mode = opts.isSolo ? 'solo' : 'multiplayer';
+    this.sceneManager.setLanternOnlyLighting(true);
+    this.mazeRenderer?.setStartBoardLobbyView(false);
     this.paused = false;
     this.playerController.setEnabled(true);
     this.playerController.setPaused(false);

@@ -132,9 +132,11 @@ export class MazeRenderer {
 
   private exitBoardCanvas: HTMLCanvasElement | null = null;
   private exitBoardTexture: THREE.CanvasTexture | null = null;
-  private exitBoardLight: THREE.PointLight | null = null;
   private startBoardCanvas: HTMLCanvasElement | null = null;
   private startBoardTexture: THREE.CanvasTexture | null = null;
+  private startBoardGroup: THREE.Group | null = null;
+  private readonly startBoardNormalPosition = new THREE.Vector3();
+  private startBoardNormalYaw = 0;
   private startBoardDigest = '';
   private castleGate: CastleGate | null = null;
   private startingGate: CastleGate | null = null;
@@ -277,11 +279,6 @@ export class MazeRenderer {
     this.buildStartBoard(maze, materials);
     this.buildCastleGate(maze, materials);
 
-    // 6. Landmark Checkpoint Braziers / Beacons
-    if (maze.checkpoints && maze.checkpoints.length > 0) {
-      this.addLandmarks(maze.checkpoints, maze, materials);
-    }
-
     // 8. Outdoor Exit Results Board & Celebratory Fireworks Pool
     this.buildExitResultsBoard(maze, materials);
     this.buildCelebrationFireworks();
@@ -376,32 +373,6 @@ export class MazeRenderer {
     }
   }
 
-  private addLandmarks(
-    coords: { x: number; z: number }[],
-    maze: MazeDefinition,
-    materials: LabyrinthMaterials,
-  ): void {
-    const pedGeo = new THREE.CylinderGeometry(0.3, 0.4, 0.68, 10);
-    const bowlGeo = new THREE.CylinderGeometry(0.42, 0.24, 0.22, 12);
-    this.geometries.push(pedGeo, bowlGeo);
-
-    for (const cp of coords) {
-      const w = gridToWorld(maze, cp, 0);
-      const brazier = new THREE.Group();
-      brazier.position.set(w.x, 0, w.z);
-
-      const ped = new THREE.Mesh(pedGeo, materials.pilasterStone);
-      ped.position.y = 0.34;
-      ped.receiveShadow = true;
-      const bowl = new THREE.Mesh(bowlGeo, materials.trimAccent);
-      bowl.position.y = 0.78;
-      bowl.receiveShadow = true;
-
-      brazier.add(ped, bowl);
-      this.group.add(brazier);
-    }
-  }
-
   private buildStartingCourtyard(maze: MazeDefinition, materials: LabyrinthMaterials): void {
     const cs = maze.cellSize;
     const gateWorld = gridToWorld(maze, maze.entranceGate, 0);
@@ -417,15 +388,6 @@ export class MazeRenderer {
     patio.position.set(courtCenterX, 0.005, courtCenterZ);
     patio.receiveShadow = true;
     this.group.add(patio);
-
-    this.addLandmarks(
-      [
-        { x: maze.entranceGate.x - 1, z: -1 },
-        { x: maze.entranceGate.x + 1, z: -1 },
-      ],
-      maze,
-      materials,
-    );
   }
 
   private buildExitAlcove(maze: MazeDefinition, materials: LabyrinthMaterials): void {
@@ -465,7 +427,6 @@ export class MazeRenderer {
       doorTrimMaterial: materials.trimAccent,
       autoOpen: false,
       swingInward: true,
-      showBeam: false,
     });
     gate.group.rotation.y = Math.PI;
     this.startingGate = gate;
@@ -731,11 +692,7 @@ export class MazeRenderer {
     backFace.position.set(0, 1.72, -0.086);
     backFace.rotation.y = Math.PI;
 
-    const boardLight = new THREE.PointLight(0xf4c55b, 2.4, 9.5, 1.5);
-    boardLight.position.set(0, 2.95, 1.0);
-    this.exitBoardLight = boardLight;
-
-    boardGroup.add(plinth, postL, postR, finL, finR, frame, frontFace, backFace, boardLight);
+    boardGroup.add(plinth, postL, postR, finL, finR, frame, frontFace, backFace);
     this.group.add(boardGroup);
 
     this.drawExitBoardCanvas([]);
@@ -784,7 +741,33 @@ export class MazeRenderer {
 
     group.add(postL, postR, frame, panel);
     this.group.add(group);
+    this.startBoardGroup = group;
+    this.startBoardNormalPosition.copy(group.position);
+    this.startBoardNormalYaw = group.rotation.y;
     this.drawStartBoard({ title: maze.name, goal: '', rules: [] });
+  }
+
+  /**
+   * Lobby-only pose: the board stands to the right of the courtyard and faces
+   * back toward the squad, so turning the lobby view right reveals its text.
+   */
+  setStartBoardLobbyView(enabled: boolean): void {
+    const group = this.startBoardGroup;
+    if (!group) return;
+    if (!enabled) {
+      group.position.copy(this.startBoardNormalPosition);
+      group.rotation.y = this.startBoardNormalYaw;
+      return;
+    }
+    const gate = gridToWorld(this.maze, this.maze.entranceGate, 0);
+    const cs = this.maze.cellSize;
+    const x = gate.x + cs * 1.45;
+    const z = gate.z - cs * 1.65;
+    group.position.set(x, 0, z);
+    // Turn the panel's face toward the default lobby viewpoint (south of the
+    // squad) so the text is readable when the view is turned to the right.
+    const viewerZ = gate.z - cs * 1.5 + 3.4;
+    group.rotation.y = Math.atan2(gate.x - x, viewerZ - z);
   }
 
   /** Updates the start board text (only redraws when the content actually changes). */
@@ -1374,12 +1357,8 @@ export class MazeRenderer {
   update(elapsedTime: number, playerX: number, playerZ: number, dt = 0.016): void {
     this.updateShadowPartition(playerX, playerZ);
     this.updateCelebrationFireworks(dt);
-    this.castleGate?.update(playerX, playerZ, dt, elapsedTime);
-    this.startingGate?.update(playerX, playerZ, dt, elapsedTime);
-
-    if (this.exitBoardLight) {
-      this.exitBoardLight.intensity = 2.2 + Math.sin(elapsedTime * 2.4) * 0.25;
-    }
+    this.castleGate?.update(playerX, playerZ, dt);
+    this.startingGate?.update(playerX, playerZ, dt);
 
     // Animate Key Relics
     for (let i = 0; i < this.relicVisuals.length; i++) {
@@ -1455,7 +1434,7 @@ export class MazeRenderer {
     this.exitBoardTexture?.dispose();
     this.exitBoardTexture = null;
     this.exitBoardCanvas = null;
-    this.exitBoardLight = null;
+    this.startBoardGroup = null;
     this.startBoardTexture?.dispose();
     this.startBoardTexture = null;
     this.startBoardCanvas = null;

@@ -128,7 +128,7 @@ export function OnboardingModal({ profile, onComplete }: OnboardingModalProps) {
                 <span>Suit Tie &amp; Accent Color</span>
                 <span className="font-medium text-[#f2ece1]">{selectedColor.label}</span>
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {PLAYER_COLORS.map((swatch, idx) => {
                   const active = colorIndex === idx;
                   return (
@@ -146,7 +146,7 @@ export function OnboardingModal({ profile, onComplete }: OnboardingModalProps) {
                         className="h-2.5 w-2.5 shrink-0 rounded-xs"
                         style={{ backgroundColor: swatch.css }}
                       />
-                      <span className="truncate">{swatch.label}</span>
+                      <span className="min-w-0 leading-tight break-words">{swatch.label}</span>
                     </button>
                   );
                 })}

@@ -461,12 +461,6 @@ export function createLabyrinthMaterials(
     bumpScale: wallSpec.bumpScale,
     roughness: wallSpec.roughness,
     metalness: wallSpec.metalness,
-    ...(wallSpec.emissiveHex
-      ? {
-          emissive: wallSpec.emissiveHex,
-          emissiveIntensity: wallSpec.emissiveIntensity ?? 0.3,
-        }
-      : {}),
   });
 
   const pilasterStone = surface({
@@ -500,12 +494,6 @@ export function createLabyrinthMaterials(
     roughness: maze.materialTheme === 'hedge_foliage' ? 0.82 : 0.34,
     metalness:
       maze.materialTheme === 'hedge_foliage' || maze.materialTheme === 'wood' ? 0.12 : 0.78,
-    ...(maze.lightingProfile.emissiveIntensity > 0.85
-      ? {
-          emissive: new THREE.Color(maze.lightingProfile.emissiveAccentColor),
-          emissiveIntensity: 0.28,
-        }
-      : {}),
   });
 
   const darkIron = surface({
