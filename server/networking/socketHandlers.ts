@@ -1,0 +1,401 @@
+import type { MiniIO, MiniSocket } from '../runtime/MiniIO.ts';
+import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types.ts';
+import { MatchManager } from '../matches/MatchManager.ts';
+import { SlidingWindowRateLimiter } from '../validation/inputValidation.ts';
+import { isEmoteKind } from '../../shared/characters.ts';
+
+type TypedIO = MiniIO<ClientToServerEvents, ServerToClientEvents>;
+type TypedSocket = MiniSocket<ClientToServerEvents, ServerToClientEvents>;
+
+export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager): void {
+  const chatLimiter = new SlidingWindowRateLimiter(6, 5000);
+  const calloutLimiter = new SlidingWindowRateLimiter(6, 5000);
+  const emoteLimiter = new SlidingWindowRateLimiter(4, 6000);
+  const lobbyLimiter = new SlidingWindowRateLimiter(16, 10000);
+  const moveLimiter = new SlidingWindowRateLimiter(60, 1000);
+  const signalLimiter = new SlidingWindowRateLimiter(80, 5000);
+
+  function leaveCurrentRoom(socket: TypedSocket): void {
+    const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
+    if (prevMatchId) {
+      socket.leave(prevMatchId);
+    }
+    const result = matchManager.leaveMatch(socket.id);
+    if (result && !result.cleanedUp && result.snapshot) {
+      io.to(result.matchId).emit('match:state', result.snapshot);
+      if (result.victorySnapshot) {
+        io.to(result.matchId).emit('match:victory', result.victorySnapshot);
+      }
+    }
+  }
+
+  // Maze Royale: end races whose finish window ran out (checked about once a second while anyone is connected).
+  io.setTickHandler(() => {
+    for (const snapshot of matchManager.expireFinishDeadlines()) {
+      io.to(snapshot.matchId).emit('match:victory', snapshot);
+    }
+  });
+
+  io.on('connection', (socket: TypedSocket) => {
+    socket.on('lobby:createPrivate', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many room requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload.mazeId !== 'string' || typeof payload.displayName !== 'string') {
+        ack?.({ ok: false, error: 'Invalid room creation request.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+
+      leaveCurrentRoom(socket);
+      const res = matchManager.createPrivateMatch(
+        socket.id,
+        payload.mazeId,
+        payload.displayName,
+        payload.colorIndex,
+        payload.proceduralParams,
+        payload.rules,
+        payload.characterId,
+      );
+      if (res.ok && res.data) {
+        socket.join(res.data.matchId);
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('lobby:joinPrivate', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many join attempts. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload.roomCode !== 'string' || typeof payload.displayName !== 'string') {
+        ack?.({ ok: false, error: 'Invalid join request.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+
+      const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
+      const res = matchManager.joinPrivateMatch(
+        socket.id,
+        payload.roomCode,
+        payload.displayName,
+        payload.colorIndex,
+        payload.characterId,
+      );
+      if (res.ok && res.data) {
+        if (prevMatchId && prevMatchId !== res.data.matchId) {
+          socket.leave(prevMatchId);
+          const prevSnap = matchManager.getMatchSnapshot(prevMatchId);
+          if (prevSnap) {
+            io.to(prevMatchId).emit('match:state', prevSnap);
+          }
+        }
+        socket.join(res.data.matchId);
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('lobby:selectMaze', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload.mazeId !== 'string') {
+        ack?.({ ok: false, error: 'Invalid maze selection.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      const res = matchManager.selectLobbyMaze(
+        socket.id,
+        payload.mazeId,
+        payload.proceduralParams,
+      );
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('lobby:updateConfig', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload !== 'object') {
+        ack?.({ ok: false, error: 'Invalid configuration update.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      const res = matchManager.updateLobbyConfig(socket.id, payload);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('lobby:setReady', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.setReady(socket.id, Boolean(payload?.ready));
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.({ ok: res.ok, error: res.error, code: res.code });
+    });
+
+    socket.on('lobby:startMatch', (ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.startMatch(socket.id);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:started', res.data);
+      }
+      ack?.({ ok: res.ok, error: res.error, code: res.code });
+    });
+
+    socket.on('lobby:rematch', (ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.rematch(socket.id);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:started', res.data);
+      }
+      ack?.({ ok: res.ok, error: res.error, code: res.code });
+    });
+
+    socket.on('lobby:returnToRoom', (ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.returnToRoom(socket.id);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.({ ok: res.ok, error: res.error, code: res.code });
+    });
+
+    socket.on('lobby:updateIdentity', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload !== 'object') {
+        ack?.({ ok: false, error: 'Invalid identity update.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      const res = matchManager.updatePlayerIdentity(socket.id, payload);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:state', res.data);
+      }
+      ack?.({ ok: res.ok, error: res.error, code: res.code });
+    });
+
+    socket.on('lobby:kickPlayer', (payload, ack) => {
+      if (!lobbyLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (!payload || typeof payload.targetPlayerId !== 'string') {
+        ack?.({ ok: false, error: 'Invalid kick request.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      const res = matchManager.kickPlayer(socket.id, payload.targetPlayerId);
+      if (!res.ok || !res.data) {
+        ack?.({ ok: false, error: res.error, code: res.code });
+        return;
+      }
+
+      const kickedSocket = io.sockets.sockets.get(res.data.kickedPlayerId);
+      if (kickedSocket) {
+        kickedSocket.leave(res.data.matchId);
+        kickedSocket.emit('lobby:kicked', {
+          matchId: res.data.matchId,
+          reason: 'You were removed from the squad by the host.',
+        });
+      }
+
+      io.to(res.data.matchId).emit('match:state', res.data.snapshot);
+      if (res.data.victorySnapshot) {
+        io.to(res.data.matchId).emit('match:victory', res.data.victorySnapshot);
+      }
+      ack?.({ ok: true, data: res.data.snapshot });
+    });
+
+    socket.on('lobby:leaveMatch', (ack) => {
+      leaveCurrentRoom(socket);
+      ack?.({ ok: true });
+    });
+
+    socket.on('player:move', (payload) => {
+      if (!moveLimiter.allow(socket.id)) return;
+      if (!payload || typeof payload !== 'object') return;
+
+      const update = matchManager.updatePlayerMovement(socket.id, payload);
+      if (!update) return;
+
+      socket.to(update.matchId).emit('match:playerMoved', {
+        playerId: update.player.id,
+        position: update.player.position,
+        yaw: update.player.yaw,
+        pitch: update.player.pitch,
+        moving: update.player.moving,
+        sprinting: update.player.sprinting,
+      });
+
+      if (update.worldState) {
+        io.to(update.matchId).emit('match:worldState', update.worldState);
+      }
+
+      if (update.playerExited) {
+        io.to(update.matchId).emit('match:playerExited', update.playerExited);
+      }
+
+      if (update.updatedSnapshot) {
+        io.to(update.matchId).emit('match:state', update.updatedSnapshot);
+      }
+
+      if (update.victorySnapshot) {
+        io.to(update.matchId).emit('match:victory', update.victorySnapshot);
+      }
+    });
+
+    socket.on('world:placeMarker', (payload, ack) => {
+      if (!calloutLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Marker cooldown active.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.placeTrailMarker(
+        socket.id,
+        payload?.kind ?? 'flare',
+        payload?.position,
+        payload?.normal,
+      );
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:markerPlaced', res.data.marker);
+        io.to(res.data.matchId).emit('match:worldState', res.data.worldState);
+        ack?.({ ok: true, data: res.data.marker });
+      } else {
+        ack?.({ ok: false, error: res.error, code: res.code });
+      }
+    });
+
+    socket.on('world:sendPing', (payload, ack) => {
+      if (!calloutLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Ping cooldown active.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.sendWorldPing(socket.id, payload);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:ping', res.data.ping);
+        ack?.({ ok: true, data: res.data.ping });
+      } else {
+        ack?.({ ok: false, error: res.error, code: res.code });
+      }
+    });
+
+    socket.on('world:activateSwitch', (payload, ack) => {
+      if (!calloutLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Please wait a moment.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.activateSwitch(socket.id, payload?.switchId);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:worldState', res.data.worldState);
+        ack?.({ ok: true, data: res.data.worldState });
+      } else {
+        ack?.({ ok: false, error: res.error, code: res.code });
+      }
+    });
+
+    socket.on('chat:send', (payload, ack) => {
+      if (!chatLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'You are sending messages too quickly.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.createChatMessage(socket.id, payload?.text);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('chat:message', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('emote:send', (payload) => {
+      if (!emoteLimiter.allow(socket.id)) return;
+      if (!payload || !isEmoteKind(payload.kind)) return;
+      const matchId = matchManager.getMatchIdForPlayer(socket.id);
+      if (matchId) io.to(matchId).emit('emote:played', { playerId: socket.id, kind: payload.kind });
+    });
+
+    socket.on('callout:send', (payload, ack) => {
+      if (!calloutLimiter.allow(socket.id)) {
+        ack?.({ ok: false, error: 'Callout cooldown active.', code: 'RATE_LIMITED' });
+        return;
+      }
+      const res = matchManager.createQuickCallout(socket.id, payload?.calloutId);
+      if (res.ok && res.data) {
+        io.to(res.data.matchId).emit('match:callout', res.data);
+      }
+      ack?.(res);
+    });
+
+    socket.on('webrtc:offer', (payload) => {
+      if (!signalLimiter.allow(socket.id)) return;
+      if (!payload || typeof payload.targetId !== 'string' || !payload.sdp) return;
+      const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
+      if (!matchId) return;
+      io.to(payload.targetId).emit('webrtc:offer', {
+        fromId: socket.id,
+        sdp: payload.sdp,
+      });
+    });
+
+    socket.on('webrtc:answer', (payload) => {
+      if (!signalLimiter.allow(socket.id)) return;
+      if (!payload || typeof payload.targetId !== 'string' || !payload.sdp) return;
+      const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
+      if (!matchId) return;
+      io.to(payload.targetId).emit('webrtc:answer', {
+        fromId: socket.id,
+        sdp: payload.sdp,
+      });
+    });
+
+    socket.on('webrtc:ice', (payload) => {
+      if (!signalLimiter.allow(socket.id)) return;
+      if (!payload || typeof payload.targetId !== 'string' || !payload.candidate) return;
+      const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
+      if (!matchId) return;
+      io.to(payload.targetId).emit('webrtc:ice', {
+        fromId: socket.id,
+        candidate: payload.candidate,
+      });
+    });
+
+    socket.on('webrtc:voiceState', (payload) => {
+      const matchId = matchManager.getMatchIdForPlayer(socket.id);
+      if (!matchId) return;
+      socket.to(matchId).emit('webrtc:peerVoiceState', {
+        playerId: socket.id,
+        micEnabled: Boolean(payload?.micEnabled),
+        muted: Boolean(payload?.muted),
+        speakerEnabled: payload?.speakerEnabled !== false,
+      });
+    });
+
+    socket.on('disconnect', () => {
+      leaveCurrentRoom(socket);
+      chatLimiter.clear(socket.id);
+      calloutLimiter.clear(socket.id);
+      lobbyLimiter.clear(socket.id);
+      moveLimiter.clear(socket.id);
+      emoteLimiter.clear(socket.id);
+      signalLimiter.clear(socket.id);
+    });
+  });
+}

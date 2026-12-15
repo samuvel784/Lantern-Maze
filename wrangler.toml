@@ -1,0 +1,28 @@
+# Lantern Maze: the whole game on one free Cloudflare Worker.
+#  - static game files (dist/) are served by Workers Static Assets (static requests are free and unlimited)
+#  - /ws  = multiplayer WebSocket, handled by the GameHub Durable Object
+#  - /health = tiny status endpoint
+name = "play"
+main = "worker/src/index.ts"
+compatibility_date = "2025-09-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/ws", "/health"]
+
+[[durable_objects.bindings]]
+name = "GAME_HUB"
+class_name = "GameHub"
+
+# Durable Objects on the free plan must use the SQLite storage backend.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameHub"]
+
+[vars]
+# Same-origin connections (your own site) are always allowed. Only add other sites here, comma-separated.
+EXTRA_ALLOWED_ORIGINS = ""
+# Safety cap so one noisy day cannot burn the free daily quota.
+MAX_CONNECTIONS = "200"

@@ -1,0 +1,34 @@
+# Lantern Maze
+
+First-person 3D maze game (landscape only) built with React, Three.js and TypeScript.
+30 campaign mazes, Endless and Daily modes, Relic Hunt, ghost racing, medals, Maze Royale, and squad co-op with proximity voice.
+
+## Run locally
+```bash
+npm install        # .npmrc already sets legacy-peer-deps
+npm run dev        # http://localhost:3000 (local WebSocket dev server)
+npm test           # 39 automated tests
+npm run lint       # TypeScript check
+npm run build      # production build into dist/
+npm run perf       # headless render benchmark (start `npm run dev` first)
+npm run smoke:csp  # checks the CSP header, WebGL canvas and WebSocket on a built app
+npm run deploy     # build + publish to Cloudflare (see DEPLOYMENT.md)
+```
+
+## Status
+- Phase 1 (done): cleanup, landscape enforcement, lazy-loaded screens.
+- Phase 2 (done): free realtime multiplayer on Cloudflare Workers + Durable Objects, served together with the game files from one Worker (see DEPLOYMENT.md).
+- Phase A (done): R toggles run, joystick run-lock cancels when pulled aside, correct mobile drag direction, joystick moved up/right, always-visible teammate names, red skull for players who leave, Public Co-op and Quick Join removed.
+- Story (done): 30 levels in 5 chapters. Levels 1-8 are plain mazes, 9-16 add a ghost race, 17-24 add hidden marbles, 25-30 add rival runners. Six maze styles (winding, branching, looping, circular, halls, caverns) and three goals (end to end, start in the middle, find the marble then get out). All maps are free in squad rooms. A castle double-door gate marks the exit; its location is never shown. Regenerate the new mazes with `npm run mazes`.
+- Characters (done): six original characters plus the classic explorer, tinted by profile colour, with idle flourishes and emotes (wave, cheer, dance).
+- Controls (done): drag, resize, remove and add back each control; the joystick and Run stay (locked).
+- Phase D (done): terms gate (scrolls to the tick box if not ticked), Legal & Safety center (Terms, Privacy, Safety, Copyright, Ownership & Credits, Contact), reachable from onboarding and Settings, developer credit.
+- Phase B (done): auto fullscreen with Esc / double-Back exit, GPU-aware device tiers, cheaper Low tier, no MSAA on touch devices, faster adaptive resolution, isolated stopwatch (no 10x/sec app re-render), performance report button, short-screen layout fixes.
+- Phase 3 (done): Maze Royale mode (up to 7 players, finishing order, 60-second final countdown, no shrinking zone), Royale HUD banner and animated results, data/handbook accuracy fixes.
+
+- Recently added: optional post-finish **Spectator**, **gamepad** support, separate lobby/match/Royale/victory music, per-character footsteps, local **text-chat mute + report** flow, **progress backup/restore** in Settings, and direct `/privacy` and `/terms` pages for store listings. See `CHANGELOG.md`, `REVIEW_REPORT.md` and `PLAY_STORE_NOTES.md`.
+- Security headers now include a Content-Security-Policy (see `public/_headers`; `server.ts --prod` mirrors it). Measured performance and the physical-device test checklist are in `PERFORMANCE.md`.
+
+After deploying, follow `SETUP_CHECKLIST.md` to place your real values.
+
+Orientation: touch devices in portrait see a "rotate your device" overlay and the game pauses until rotated back.

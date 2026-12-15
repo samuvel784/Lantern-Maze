@@ -1,0 +1,2596 @@
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
+import { QUICK_CALLOUT_MAP } from '../shared/callouts.ts';
+import { MAZES, getMazeById, getNextCampaignMaze } from '../shared/mazeData/index.ts';
+import { DEFAULT_MAZE_RULES, evaluateMedal, formatStopwatch } from '../shared/mazeMechanics.ts';
+import { validateMazeCatalog } from '../shared/mazeValidator.ts';
+import { generateProceduralMaze, getDailyMazeParams, getWeeklyMazeParams } from '../shared/proceduralMaze.ts';
+import type {
+  ChatMessage,
+  LanternMode,
+  MatchRoomSnapshot,
+  MatchWorldState,
+  MazeDefinition,
+  MazeRuleConfig,
+  MazeSummary,
+  MedalTier,
+  ProceduralMazeParams,
+  QuickCalloutId,
+  RunRecap,
+  SplitTelemetryItem,
+} from '../shared/types.ts';
+import { AudioManager } from './audio/AudioManager.ts';
+import { WebRTCManager, type VoiceStatusSnapshot } from './communication/WebRTCManager.ts';
+import {
+  GameEngine,
+  type SoloVictorySummary,
+  type SwitchPromptInfo,
+} from './game/GameEngine.ts';
+import { NetworkClient, type NetworkCallbacks } from './multiplayer/NetworkClient.ts';
+import {
+  getCampaignStats,
+  loadCampaignProgress,
+  recordCampaignCompletion,
+  resetCampaignProgress,
+  saveCampaignProgress,
+  type CampaignProgress,
+} from './storage/CampaignStorage.ts';
+import {
+  loadProfile,
+  recordProfileMatchCompletion,
+  resetProfileStats,
+  saveProfile,
+  updateProfileIdentity,
+  type LocalProfile,
+} from './storage/ProfileStorage.ts';
+import {
+  AUDIO_DEFAULT_VALUES,
+  LANTERN_DEFAULT_VALUES,
+  formatMacroKeyLabel,
+  loadSettings,
+  saveSettings,
+  type FootstepSoundStyle,
+  type LanternColorId,
+  type PlayerSettings,
+} from './storage/SettingsStorage.ts';
+import { ConnectionErrorScreen } from './ui/ConnectionErrorScreen.tsx';
+import { IntroScreen } from './ui/IntroScreen.tsx';
+import { GameHUD } from './ui/GameHUD.tsx';
+import { LobbyHub, type LobbyQueueMode } from './ui/LobbyHub.tsx';
+import { MatchLoadingScreen } from './ui/MatchLoadingScreen.tsx';
+import { PauseMenu } from './ui/PauseMenu.tsx';
+import { PlayerIdentityModal } from './ui/PlayerIdentityModal.tsx';
+import { PlayerReportModal } from './ui/PlayerReportModal.tsx';
+import { LegalPageRoute, legalRouteFromPath } from './ui/LegalPageRoute.tsx';
+import { RotateLandscapeOverlay } from './ui/RotateLandscapeOverlay.tsx';
+import { useFullscreenBackGuard } from './utils/useFullscreenBackGuard.ts';
+import { MazeBriefingModal } from './ui/MazeBriefingModal.tsx';
+import { clearInviteCodeFromUrl, readInviteCodeFromUrl } from './utils/invite.ts';
+import { isEmoteKind, type EmoteKind } from '../shared/characters.ts';
+import { buildMazeBriefing } from '../shared/storyLevels.ts';
+import { loadGhostTrace, resetGhostTraces } from './storage/GhostStorage.ts';
+import {
+  loadWeeklyChallenge,
+  recordWeeklyCompletion,
+  weeklyWeekKeyFromMazeId,
+} from './storage/ChallengeStorage.ts';
+import { hasAcceptedCurrentTerms, recordTermsAcceptance } from './storage/TermsStorage.ts';
+import { SplashLoadingScreen } from './ui/SplashLoadingScreen.tsx';
+import { VictoryCelebrationBanner } from './ui/VictoryCelebrationBanner.tsx';
+import {
+  enterLandscapeFullscreen,
+  exitLandscapeFullscreen,
+  isFullscreenActive,
+  useLandscapeState,
+} from './utils/orientationLock.ts';
+
+// Heavy, rarely-opened screens load on demand to keep the first download small.
+const SurvivalHandbookModal = lazy(() => import('./ui/SurvivalHandbookModal.tsx').then((m) => ({ default: m.SurvivalHandbookModal })));
+const SettingsScreen = lazy(() => import('./ui/SettingsScreen.tsx').then((m) => ({ default: m.SettingsScreen })));
+const HudLayoutEditor = lazy(() => import('./ui/HudLayoutEditor.tsx').then((m) => ({ default: m.HudLayoutEditor })));
+const EndlessGeneratorModal = lazy(() => import('./ui/EndlessGeneratorModal.tsx').then((m) => ({ default: m.EndlessGeneratorModal })));
+const MapSelectorDrawer = lazy(() => import('./ui/MapSelectorDrawer.tsx').then((m) => ({ default: m.MapSelectorDrawer })));
+const OnboardingModal = lazy(() => import('./ui/OnboardingModal.tsx').then((m) => ({ default: m.OnboardingModal })));
+const VictoryScreen = lazy(() => import('./ui/VictoryScreen.tsx').then((m) => ({ default: m.VictoryScreen })));
+
+type AppScreen = 'splash' | 'lobby' | 'loadingMatch' | 'playing' | 'victory';
+
+interface PendingMatchLaunch {
+  isSolo: boolean;
+  maze: MazeDefinition;
+  snapshot?: MatchRoomSnapshot;
+  selfId?: string;
+}
+
+interface VictoryState {
+  maze: MazeDefinition;
+  isSolo: boolean;
+  elapsedMs: number;
+  winnerName: string;
+  isNewBest: boolean;
+  previousBestMs?: number;
+  unlockedNextMazeName?: string;
+  medal?: MedalTier;
+  splits?: SplitTelemetryItem[];
+  isNewGhostPb?: boolean;
+  rivalStandings?: { name: string; timeMs: number; isPlayer?: boolean }[];
+  recap?: RunRecap;
+  firstWin?: boolean;
+}
+
+const CELEBRATION_DURATION_SECONDS = 15;
+const DEFAULT_MAZE = MAZES[0];
+const FEATURE_TIP_KEY = 'labyrinth_feature_tip_v1';
+
+/** localStorage can throw in private mode; these fall back to a safe default. */
+function readStoredFlag(key: string, expected = 'true'): boolean {
+  try {
+    return window.localStorage.getItem(key) === expected;
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredFlag(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable: the choice still applies for this session.
+  }
+}
+
+type FeatureTipKey = 'ghost' | 'relic' | 'royale' | 'daily' | 'weekly' | 'endless' | 'mic' | 'speaker';
+
+/** First-time explanations, shown in the lobby when a feature is selected. */
+const FEATURE_TIPS: Record<FeatureTipKey, { title: string; text: string }> = {
+  ghost: {
+    title: 'Ghost Race',
+    text: 'Your fastest run is replayed beside you as a translucent ghost. It is a pace guide only — it cannot block you.',
+  },
+  relic: {
+    title: 'Relic Hunt',
+    text: 'Glowing marbles are hidden in the maze. The exit seal opens only after you collect them all.',
+  },
+  royale: {
+    title: 'Maze Royale',
+    text: 'Up to 7 players race the same maze. The first escape starts a 60-second window for everyone else.',
+  },
+  daily: {
+    title: 'Daily Challenge',
+    text: 'One seeded maze per day, the same for everyone. The seed comes from the UTC date, it resets at 00:00 UTC, and it does not change campaign progress.',
+  },
+  weekly: {
+    title: 'Weekly Challenge',
+    text: 'The same seeded maze for everyone this ISO week (resets Monday 00:00 UTC). Finish it to grow your streak, then share your time with friends.',
+  },
+  endless: {
+    title: 'Endless Mode',
+    text: 'A seeded procedural maze you can replay. The same seed always builds the same maze, so you can share it. Pick a size, difficulty and theme.',
+  },
+  mic: {
+    title: 'Voice Chat — Microphone',
+    text: 'Voice chat is how you talk to your teammates. Your browser will ask to use the microphone — press Allow. You can mute yourself, mute a teammate, or turn voice off at any time.',
+  },
+  speaker: {
+    title: 'Voice Chat — Speaker',
+    text: 'Squad voice plays through your speaker. Turn it on to hear your teammates; you can mute individual players or all audio at any time.',
+  },
+};
+
+const INITIAL_VOICE_STATUS: VoiceStatusSnapshot = {
+  micStatus: 'off',
+  muted: false,
+  speakerEnabled: true,
+  peerCount: 0,
+  connectedPeerCount: 0,
+  failedPeerCount: 0,
+  stunOnly: true,
+  errorNotice: null,
+  peers: {},
+};
+
+function toMazeSummary(maze: MazeDefinition): MazeSummary {
+  return {
+    id: maze.id,
+    order: maze.order,
+    name: maze.name,
+    description: maze.description,
+    region: maze.region,
+    difficulty: maze.difficulty,
+    width: maze.width,
+    height: maze.height,
+    maxPlayers: 4,
+    entranceGate: maze.entranceGate,
+    exitGate: maze.exitGate,
+    materialTheme: maze.materialTheme,
+    weather: maze.weather,
+    metrics: maze.metrics,
+    parTimesMs: maze.parTimesMs,
+    relicCount: maze.relics?.length ?? 0,
+    isProcedural: maze.isProcedural,
+  };
+}
+
+export default function App() {
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<AudioManager | null>(null);
+  const networkRef = useRef<NetworkClient | null>(null);
+  const webrtcRef = useRef<WebRTCManager | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+
+  const [settings, setSettings] = useState<PlayerSettings>(() => loadSettings());
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const [profile, setProfile] = useState<LocalProfile>(() =>
+    loadProfile(undefined, settingsRef.current.displayName),
+  );
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
+  const [campaign, setCampaign] = useState<CampaignProgress>(() => loadCampaignProgress());
+  const campaignRef = useRef(campaign);
+  campaignRef.current = campaign;
+
+  const [screen, setScreen] = useState<AppScreen>('splash');
+  const screenRef = useRef<AppScreen>(screen);
+  screenRef.current = screen;
+
+  // Direct legal links (/privacy, /terms) render a standalone page for the Play Store.
+  const [legalRoute, setLegalRoute] = useState(() =>
+    typeof window !== 'undefined' ? legalRouteFromPath(window.location.pathname) : null,
+  );
+  useEffect(() => {
+    const onPopState = () => setLegalRoute(legalRouteFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const [queueMode, setQueueMode] = useState<LobbyQueueMode>('campaign');
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [weeklyStreak, setWeeklyStreak] = useState(() => loadWeeklyChallenge().streak);
+  const weeklyRunWeekRef = useRef<string | null>(null);
+
+  // ?room=CODE from an invite link: switch to the squad room and prefill the code.
+  useEffect(() => {
+    const code = readInviteCodeFromUrl();
+    if (!code) return;
+    setInviteCode(code);
+    setQueueMode('private');
+    clearInviteCodeFromUrl();
+  }, []);
+
+  const [mapDrawerMode, setMapDrawerMode] = useState<'campaign' | 'freeplay'>('campaign');
+  const [selectedMazeId, setSelectedMazeId] = useState<string>(() => {
+    const active = MAZES.find((m) => m.order === campaignRef.current.currentLevelOrder);
+    return active?.id ?? DEFAULT_MAZE.id;
+  });
+  const initialMazeRef = useRef<MazeDefinition>(
+    MAZES.find((m) => m.order === campaignRef.current.currentLevelOrder) ?? DEFAULT_MAZE,
+  );
+  const [proceduralParams, setProceduralParams] = useState<ProceduralMazeParams | null>(null);
+  const [proceduralMazeDef, setProceduralMazeDef] = useState<MazeDefinition | null>(null);
+  const [rules, setRules] = useState<MazeRuleConfig>(() => ({
+    relicHunt: settingsRef.current.preferredRelicHunt ?? DEFAULT_MAZE_RULES.relicHunt,
+    timeOfDay: settingsRef.current.preferredTimeOfDay ?? DEFAULT_MAZE_RULES.timeOfDay,
+    weatherOverride:
+      settingsRef.current.preferredWeatherOverride ?? DEFAULT_MAZE_RULES.weatherOverride,
+    ghostEnabled: settingsRef.current.preferredGhostEnabled ?? DEFAULT_MAZE_RULES.ghostEnabled,
+    royale: DEFAULT_MAZE_RULES.royale,
+  }));
+  const rulesRef = useRef(rules);
+  rulesRef.current = rules;
+
+  const [showMapDrawer, setShowMapDrawer] = useState(false);
+  const [showEndlessModal, setShowEndlessModal] = useState(false);
+  const [showIdentityModal, setShowIdentityModal] = useState(false);
+  const [showHandbook, setShowHandbook] = useState(false);
+  const [showIntro, setShowIntro] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return !readStoredFlag('labyrinth_intro_seen_v1');
+  });
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return !readStoredFlag('labyrinth_onboarding_done_v1') || !hasAcceptedCurrentTerms();
+  });
+  const pendingActionRef = useRef<(() => void) | null>(null);
+  const pendingMatchRef = useRef<PendingMatchLaunch | null>(null);
+  const [loadingMaze, setLoadingMaze] = useState<MazeDefinition>(DEFAULT_MAZE);
+
+  const [showSettings, setShowSettings] = useState(false);
+  const [showHudEditor, setShowHudEditor] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  const [isSolo, setIsSolo] = useState(true);
+  const isSoloRef = useRef(isSolo);
+  isSoloRef.current = isSolo;
+
+  const [connected, setConnected] = useState(false);
+  const [connectionError, setConnectionError] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
+  const [webglLost, setWebglLost] = useState(false);
+
+  const [isSearching, setIsSearching] = useState(false);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lobbyError) return;
+    const timer = window.setTimeout(() => {
+      setLobbyError(null);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [lobbyError]);
+  const [match, setMatch] = useState<MatchRoomSnapshot | null>(null);
+  // Maze Royale: convert the server's "ms left" into a local deadline each time a fresh snapshot arrives.
+  const royaleDeadlineAt = useMemo(
+    () => (match?.finishInMs !== undefined ? Date.now() + match.finishInMs : undefined),
+    [match],
+  );
+  const matchRef = useRef(match);
+  matchRef.current = match;
+  const [localPlayerId, setLocalPlayerId] = useState('');
+  const [spectate, setSpectate] = useState<{ active: boolean; targetName: string | null }>({
+    active: false,
+    targetName: null,
+  });
+  const [gateCountdown, setGateCountdown] = useState<number | null>(null);
+  // Text-chat mute is local and remembered for the current room session only.
+  const [mutedChatPlayerIds, setMutedChatPlayerIds] = useState<string[]>([]);
+  const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
+
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const playStartTimestampRef = useRef(0);
+  const [fps, setFps] = useState(60);
+  const [torchEnabled, setTorchEnabled] = useState(true);
+  const [lanternMode, setLanternMode] = useState<LanternMode>(
+    () => settingsRef.current.defaultLanternMode ?? 'wide',
+  );
+  const [worldState, setWorldState] = useState<MatchWorldState | undefined>(undefined);
+  const [markerCharges, setMarkerCharges] = useState(4);
+  const [maxMarkerCharges, setMaxMarkerCharges] = useState(4);
+  const [switchPrompt, setSwitchPrompt] = useState<SwitchPromptInfo | null>(null);
+  const [latestSplit, setLatestSplit] = useState<SplitTelemetryItem | null>(null);
+  const latestSplitTimerRef = useRef<number | null>(null);
+  const [ghostTargetMs, setGhostTargetMs] = useState<number | null>(null);
+  const [victoryInfo, setVictoryInfo] = useState<VictoryState | null>(null);
+  const [victoryActionError, setVictoryActionError] = useState<string | null>(null);
+  const [celebrationSecondsLeft, setCelebrationSecondsLeft] = useState<number | null>(null);
+  const celebrationIntervalRef = useRef<number | null>(null);
+
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [pointerLockFallback, setPointerLockFallback] = useState(false);
+  const [nearExit, setNearExit] = useState(false);
+  const [exitDistanceMeters, setExitDistanceMeters] = useState(99);
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatusSnapshot>(INITIAL_VOICE_STATUS);
+  const [peerVoiceStates, setPeerVoiceStates] = useState<
+    Record<string, { micEnabled: boolean; muted: boolean; speakerEnabled?: boolean }>
+  >({});
+
+  const [hudNotice, setHudNotice] = useState<string | null>(null);
+  const hudNoticeTimerRef = useRef<number | null>(null);
+  const [calloutAlert, setCalloutAlert] = useState<{
+    id: string;
+    senderName: string;
+    colorIndex: number;
+    label: string;
+    distanceMeters?: number;
+    directionLabel?: string;
+    isOwn?: boolean;
+  } | null>(null);
+  const calloutAlertTimerRef = useRef<number | null>(null);
+  const calloutWheelOpenRef = useRef(false);
+  const lastMacroSentAtRef = useRef(0);
+
+  const landscape = useLandscapeState();
+
+  const maybeShowFeatureTip = useCallback((key: FeatureTipKey, allowInMatch = false) => {
+    if (!allowInMatch && screenRef.current !== 'lobby') return;
+    let seen = false;
+    try {
+      const storageKey = `${FEATURE_TIP_KEY}_${key}`;
+      seen = window.localStorage.getItem(storageKey) === '1';
+      window.localStorage.setItem(storageKey, '1');
+    } catch {
+      // Storage unavailable: show it anyway, it is harmless.
+    }
+    if (!seen) setFeatureTip(FEATURE_TIPS[key]);
+  }, []);
+
+  const pushNotice = useCallback((msg: string, durationMs = 2400) => {
+    setHudNotice(msg);
+    if (hudNoticeTimerRef.current !== null) {
+      window.clearTimeout(hudNoticeTimerRef.current);
+    }
+    hudNoticeTimerRef.current = window.setTimeout(() => {
+      setHudNotice(null);
+      hudNoticeTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const selectedMazeDef = useMemo(() => {
+    if (match?.mazeDefinition) return match.mazeDefinition;
+    if (match?.proceduralParams) return generateProceduralMaze(match.proceduralParams);
+    if (proceduralMazeDef && selectedMazeId === proceduralMazeDef.id) {
+      return proceduralMazeDef;
+    }
+    const targetId = match?.mazeId ?? selectedMazeId;
+    return getMazeById(targetId) ?? DEFAULT_MAZE;
+  }, [match?.mazeDefinition, match?.proceduralParams, match?.mazeId, proceduralMazeDef, selectedMazeId]);
+
+  // Story levels have fixed rules (ghost / marbles / rivals); these apply while a story level is being played solo.
+  const [storyRuleOverride, setStoryRuleOverride] = useState<MazeRuleConfig | null>(null);
+  const soloRulesRef = useRef<MazeRuleConfig>(rules);
+  const [briefing, setBriefing] = useState<{
+    maze: MazeDefinition;
+    mode: 'solo' | 'squad';
+    rules: MazeRuleConfig;
+  } | null>(null);
+  const [featureTip, setFeatureTip] = useState<{ title: string; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!featureTip) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFeatureTip(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [featureTip]);
+  const queueModeRef = useRef(queueMode);
+  queueModeRef.current = queueMode;
+
+  const effectiveRules = useMemo(
+    () => match?.rules ?? storyRuleOverride ?? rules,
+    [match?.rules, storyRuleOverride, rules],
+  );
+
+  const activeMazeSummary = useMemo(() => toMazeSummary(selectedMazeDef), [selectedMazeDef]);
+  const campaignStats = useMemo(() => getCampaignStats(campaign), [campaign]);
+
+  const visibleMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.senderId === localPlayerId || !mutedChatPlayerIds.includes(m.senderId),
+      ),
+    [messages, mutedChatPlayerIds, localPlayerId],
+  );
+
+  const toggleTextMute = useCallback((playerId: string) => {
+    setMutedChatPlayerIds((prev) =>
+      prev.includes(playerId) ? prev.filter((id) => id !== playerId) : [...prev, playerId],
+    );
+  }, []);
+
+  // A new room session starts with a clean mute/report slate.
+  useEffect(() => {
+    setMutedChatPlayerIds([]);
+    setReportTarget(null);
+  }, [match?.matchId]);
+
+  const clearCelebrationTimer = useCallback(() => {
+    if (celebrationIntervalRef.current !== null) {
+      window.clearInterval(celebrationIntervalRef.current);
+      celebrationIntervalRef.current = null;
+    }
+    setCelebrationSecondsLeft(null);
+  }, []);
+
+  const transitionCelebrationToVictory = useCallback(() => {
+    clearCelebrationTimer();
+    engineRef.current?.stopExitCelebration();
+    engineRef.current?.unlockPointerForOverlay();
+    engineRef.current?.setPaused(true);
+    setPaused(false);
+    setShowSettings(false);
+    setScreen('victory');
+  }, [clearCelebrationTimer]);
+
+  const beginOutdoorCelebration = useCallback(() => {
+    clearCelebrationTimer();
+    setCelebrationSecondsLeft(CELEBRATION_DURATION_SECONDS);
+    let remaining = CELEBRATION_DURATION_SECONDS;
+    celebrationIntervalRef.current = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        transitionCelebrationToVictory();
+      } else {
+        setCelebrationSecondsLeft(remaining);
+      }
+    }, 1000);
+  }, [clearCelebrationTimer, transitionCelebrationToVictory]);
+
+  const recordMatchVictoryStats = useCallback((mazeId: string, ms: number) => {
+    const profRes = recordProfileMatchCompletion(profileRef.current, mazeId, ms);
+    setProfile(profRes.profile);
+    const campRes = recordCampaignCompletion(campaignRef.current, mazeId, ms);
+    setCampaign(campRes.progress);
+    return {
+      isNewBest: profRes.isNewBest,
+      previousBestMs: profRes.previousBestMs,
+      unlockedNextMazeName: campRes.unlockedNextMaze?.name,
+    };
+  }, []);
+
+  const buildNetworkCallbacks = useCallback((): NetworkCallbacks => {
+    return {
+      onConnectionChange: (isConn, reason) => {
+        setConnected(isConn);
+        if (isConn) {
+          setLocalPlayerId(networkRef.current?.getSocketId() || '');
+          setConnectionError(null);
+        } else if (
+          (screenRef.current === 'lobby' && Boolean(matchRef.current)) ||
+          ((screenRef.current === 'loadingMatch' || screenRef.current === 'playing') &&
+            !isSoloRef.current)
+        ) {
+          setConnectionError({
+            title: 'Connection Interrupted',
+            message:
+              reason ||
+              'Lost connection to the multiplayer server. Attempt to reconnect or continue offline in Campaign / Free Play.',
+          });
+        }
+      },
+      onMatchState: (snapshot) => {
+        setMatch(snapshot);
+        const selfId = networkRef.current?.getSocketId() || '';
+        setLocalPlayerId(selfId);
+        setSelectedMazeId(snapshot.mazeId);
+        engineRef.current?.updateSpectateTargets(
+          snapshot.players
+            .filter((p) => p.connected && !p.reachedExit)
+            .map((p) => ({ id: p.id, name: p.displayName })),
+        );
+        engineRef.current?.applyStartGateSnapshot(snapshot.startGateClosedAt);
+        if (snapshot.proceduralParams) {
+          setProceduralParams(snapshot.proceduralParams);
+          if (snapshot.mazeDefinition) setProceduralMazeDef(snapshot.mazeDefinition);
+        }
+        if (snapshot.rules) {
+          const lobbySeed =
+            snapshot.status === 'waiting'
+              ? `${snapshot.matchId}:${snapshot.mazeId}:lobby`
+              : undefined;
+          engineRef.current?.setAtmosphereRules(snapshot.rules, lobbySeed);
+        }
+        if (snapshot.worldState) {
+          setWorldState(snapshot.worldState);
+          if (snapshot.status === 'playing' && screenRef.current === 'playing') {
+            engineRef.current?.applyServerWorldState(snapshot.worldState);
+          }
+        }
+
+        if (selfId) {
+          webrtcRef.current?.syncPeers(
+            selfId,
+            snapshot.players.map((p) => p.id),
+            snapshot.matchId,
+          );
+        }
+
+        if (
+          (snapshot.status === 'playing' || snapshot.status === 'completed') &&
+          screenRef.current === 'playing'
+        ) {
+          engineRef.current?.syncRemotePlayers(snapshot.players, selfId);
+          engineRef.current?.syncExitLeaderboard(
+            snapshot.players.map((p) => ({
+              displayName: p.displayName,
+              colorIndex: p.colorIndex,
+              finished: Boolean(p.reachedExit),
+              timeMs: p.exitTimeMs,
+            })),
+          );
+        } else if (
+          snapshot.status === 'playing' &&
+          screenRef.current === 'loadingMatch' &&
+          pendingMatchRef.current &&
+          !pendingMatchRef.current.isSolo
+        ) {
+          pendingMatchRef.current.snapshot = snapshot;
+          engineRef.current?.syncRemotePlayers(snapshot.players, selfId);
+        }
+      },
+      onMatchStarted: (snapshot) => {
+        const maze =
+          snapshot.mazeDefinition ??
+          (snapshot.proceduralParams
+            ? generateProceduralMaze(snapshot.proceduralParams)
+            : getMazeById(snapshot.mazeId) ?? DEFAULT_MAZE);
+        const selfId = networkRef.current?.getSocketId() || '';
+        setMatch(snapshot);
+        setLocalPlayerId(selfId);
+        setSelectedMazeId(maze.id);
+        engineRef.current?.updateSpectateTargets(
+          snapshot.players
+            .filter((p) => p.connected && !p.reachedExit)
+            .map((p) => ({ id: p.id, name: p.displayName })),
+        );
+        engineRef.current?.applyStartGateSnapshot(snapshot.startGateClosedAt);
+        setIsSolo(false);
+        setPaused(false);
+        setShowMapDrawer(false);
+        setShowEndlessModal(false);
+        setNearExit(false);
+        setMessages([]);
+        setChatError(null);
+        setVictoryInfo(null);
+        setVictoryActionError(null);
+        setHudNotice(null);
+        setCalloutAlert(null);
+        setLatestSplit(null);
+        setWorldState(snapshot.worldState);
+
+        if (selfId) {
+          webrtcRef.current?.syncPeers(
+            selfId,
+            snapshot.players.map((p) => p.id),
+            snapshot.matchId,
+          );
+        }
+
+        pendingMatchRef.current = {
+          isSolo: false,
+          maze,
+          snapshot,
+          selfId,
+        };
+        setLoadingMaze(maze);
+        setScreen('loadingMatch');
+      },
+      onWorldState: (ws) => {
+        setWorldState(ws);
+        engineRef.current?.applyServerWorldState(ws);
+      },
+      onMarkerPlaced: (marker) => {
+        engineRef.current?.applyServerMarker(marker);
+      },
+      onWorldPing: (ping) => {
+        engineRef.current?.applyServerPing(ping);
+      },
+      onPlayerMoved: (payload) => {
+        engineRef.current?.pushRemoteMovement(payload);
+      },
+      onPlayerExited: ({ playerId, displayName, elapsedMs: playerMs }) => {
+        audioRef.current?.playExitDiscovered();
+        const selfId = networkRef.current?.getSocketId() || '';
+        if (playerId === selfId) {
+          setElapsedMs(playerMs);
+          pushNotice(
+            rulesRef.current.royale
+              ? `You escaped in ${formatStopwatch(playerMs)}! Waiting for the other racers...`
+              : `Exited in ${formatStopwatch(playerMs)}! Wait outside or head back inside to help teammates.`,
+            4200,
+          );
+        } else {
+          pushNotice(
+            rulesRef.current.royale
+              ? `${displayName} escaped in ${formatStopwatch(playerMs)}!`
+              : `${displayName} finished in ${formatStopwatch(playerMs)}!`,
+            3200,
+          );
+        }
+      },
+      onVictory: (snapshot) => {
+        setMatch(snapshot);
+        engineRef.current?.updateSpectateTargets(
+          snapshot.players
+            .filter((p) => p.connected && !p.reachedExit)
+            .map((p) => ({ id: p.id, name: p.displayName })),
+        );
+        const maze =
+          snapshot.mazeDefinition ??
+          (snapshot.proceduralParams
+            ? generateProceduralMaze(snapshot.proceduralParams)
+            : getMazeById(snapshot.mazeId) ?? selectedMazeDef);
+        const totalMs =
+          snapshot.completedAt && snapshot.startedAt
+            ? snapshot.completedAt - snapshot.startedAt
+            : performance.now() - playStartTimestampRef.current;
+        const selfId = networkRef.current?.getSocketId() || '';
+        const selfPlayer = snapshot.players.find((p) => p.id === selfId);
+        const localDisplayElapsed = selfPlayer?.exitTimeMs ?? totalMs;
+        setElapsedMs(localDisplayElapsed);
+
+        // Maze Royale is a race: record the player's own time, and nothing at all for a DNF.
+        const isRoyale = snapshot.rules.royale;
+        // Record the local player's own finish time (a Royale DNF records nothing);
+        // only fall back to the squad total when no personal time was reported.
+        const recordedMs = isRoyale ? selfPlayer?.exitTimeMs : (selfPlayer?.exitTimeMs ?? totalMs);
+        const weeklyKey = weeklyWeekKeyFromMazeId(maze.id);
+        if (weeklyKey && recordedMs !== undefined) {
+          setWeeklyStreak(recordWeeklyCompletion(weeklyKey, recordedMs).record.streak);
+        }
+        const wasFirstWin = profileRef.current.matchesCompleted === 0;
+        const statsOutcome =
+          maze.isProcedural || recordedMs === undefined
+            ? { isNewBest: false, previousBestMs: undefined, unlockedNextMazeName: undefined }
+            : recordMatchVictoryStats(maze.id, recordedMs);
+        setVictoryActionError(null);
+        setVictoryInfo({
+          maze,
+          isSolo: false,
+          elapsedMs: recordedMs ?? totalMs,
+          winnerName: snapshot.winnerName || 'Your Squad',
+          isNewBest: statsOutcome.isNewBest,
+          previousBestMs: statsOutcome.previousBestMs,
+          unlockedNextMazeName: statsOutcome.unlockedNextMazeName,
+          medal: recordedMs === undefined ? undefined : evaluateMedal(recordedMs, maze.parTimesMs),
+          recap: engineRef.current?.getRecapData() ?? undefined,
+          firstWin: wasFirstWin,
+        });
+        setPaused(false);
+        setShowSettings(false);
+        engineRef.current?.syncExitLeaderboard(
+          snapshot.players.map((p) => ({
+            displayName: p.displayName,
+            colorIndex: p.colorIndex,
+            finished: Boolean(p.reachedExit),
+            timeMs: p.exitTimeMs,
+          })),
+        );
+        engineRef.current?.startExitCelebration();
+        audioRef.current?.playVictoryTheme();
+        beginOutdoorCelebration();
+      },
+      onMatchClosed: ({ reason }) => {
+        clearCelebrationTimer();
+        engineRef.current?.stopSpectating();
+        webrtcRef.current?.cleanupAll();
+        pendingMatchRef.current = null;
+        setMatch(null);
+        setMessages([]);
+        setPeerVoiceStates({});
+        setPaused(false);
+        setShowMapDrawer(false);
+        setLobbyError(reason || 'The squad room was closed.');
+        setScreen('lobby');
+      },
+      onLobbyKicked: ({ reason }) => {
+        clearCelebrationTimer();
+        engineRef.current?.stopSpectating();
+        webrtcRef.current?.cleanupAll();
+        pendingMatchRef.current = null;
+        setMatch(null);
+        setMessages([]);
+        setPeerVoiceStates({});
+        setPaused(false);
+        setShowMapDrawer(false);
+        setVictoryInfo(null);
+        setHudNotice(null);
+        setNearExit(false);
+        setLobbyError(reason || 'You were removed from the squad by the host.');
+        setScreen('lobby');
+      },
+      onQuickCallout: (callout) => {
+        const selfId = networkRef.current?.getSocketId() || '';
+        const isOwn = callout.senderId === selfId;
+        const preset = QUICK_CALLOUT_MAP[callout.calloutId];
+        if (preset) {
+          engineRef.current?.playQuickCalloutCue(
+            preset.tone,
+            isOwn,
+            callout.position,
+            callout.senderId,
+          );
+        }
+        const bearing =
+          !isOwn && engineRef.current
+            ? engineRef.current.getRelativeBearingInfo(callout.position)
+            : undefined;
+        setCalloutAlert({
+          id: callout.id,
+          senderName: callout.senderName,
+          colorIndex: callout.senderColorIndex,
+          label: callout.label,
+          distanceMeters: bearing?.distanceMeters,
+          directionLabel: bearing?.directionLabel,
+          isOwn,
+        });
+        if (calloutAlertTimerRef.current !== null) {
+          window.clearTimeout(calloutAlertTimerRef.current);
+        }
+        calloutAlertTimerRef.current = window.setTimeout(() => {
+          setCalloutAlert(null);
+          calloutAlertTimerRef.current = null;
+        }, 3600);
+
+        setMessages((prev) => [
+          ...prev.slice(-79),
+          {
+            id: callout.id,
+            matchId: callout.matchId,
+            senderId: callout.senderId,
+            senderName: callout.senderName,
+            senderColorIndex: callout.senderColorIndex,
+            text: callout.label,
+            timestamp: callout.timestamp,
+            isCallout: true,
+          },
+        ]);
+      },
+      onEmote: (p) => {
+        if (isEmoteKind(p.kind)) engineRef.current?.playEmote(p.playerId, p.kind);
+      },
+      onChatMessage: (msg) => {
+        setMessages((prev) => [...prev.slice(-79), msg]);
+      },
+      onWebRTCOffer: ({ fromId, sdp }) => {
+        void webrtcRef.current?.handleOffer(fromId, sdp);
+      },
+      onWebRTCAnswer: ({ fromId, sdp }) => {
+        void webrtcRef.current?.handleAnswer(fromId, sdp);
+      },
+      onWebRTCIce: ({ fromId, candidate }) => {
+        void webrtcRef.current?.handleIceCandidate(fromId, candidate);
+      },
+      onPeerVoiceState: ({ playerId, micEnabled, muted, speakerEnabled }) => {
+        setPeerVoiceStates((prev) => ({
+          ...prev,
+          [playerId]: { micEnabled, muted, speakerEnabled: speakerEnabled !== false },
+        }));
+        webrtcRef.current?.updatePeerVoiceMeta(
+          playerId,
+          micEnabled,
+          muted,
+          speakerEnabled !== false,
+        );
+      },
+    };
+  }, [
+    beginOutdoorCelebration,
+    clearCelebrationTimer,
+    pushNotice,
+    recordMatchVictoryStats,
+    selectedMazeDef,
+  ]);
+
+  const callbacksRef = useRef(buildNetworkCallbacks);
+  callbacksRef.current = buildNetworkCallbacks;
+
+  // Unlock ambient Web Audio automatically on first user gesture
+  useEffect(() => {
+    const unlockOnce = () => {
+      audioRef.current?.unlockAndStartAmbient();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
+  // Initialize persistent Audio, Network, WebRTC, and isolated Three.js GameEngine once
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+
+    const audio = new AudioManager();
+    audio.applySettings(settingsRef.current);
+    audioRef.current = audio;
+
+    const network = new NetworkClient();
+    networkRef.current = network;
+
+    const webrtc = new WebRTCManager(network, audio, (status) => {
+      setVoiceStatus(status);
+    });
+    webrtc.setProximityEnabled(settingsRef.current.proximityVoice);
+    webrtcRef.current = webrtc;
+
+    const engine = new GameEngine(
+      host,
+      audio,
+      network,
+      {
+        onPointerLockChange: (locked, fallback) => {
+          setPointerLocked(locked);
+          setPointerLockFallback(fallback);
+        },
+        onPauseRequested: () => {
+          if (screenRef.current === 'playing') {
+            setPaused(true);
+            engineRef.current?.setPaused(true);
+          }
+        },
+        onSpectateChange: (active, targetName) => {
+          setSpectate({ active, targetName });
+        },
+        onGateCountdownChange: (secondsLeft) => {
+          setGateCountdown(secondsLeft);
+        },
+        onRivalFinished: (name, timeMs) => {
+          pushNotice(`${name} escaped in ${formatStopwatch(timeMs)}!`, 3400);
+        },
+        onSoloVictory: (ms, summary?: SoloVictorySummary) => {
+          const finishedMaze =
+            pendingMatchRef.current?.maze ?? getMazeById(selectedMazeId) ?? DEFAULT_MAZE;
+          setElapsedMs(ms);
+          setPaused(false);
+          setShowSettings(false);
+          const weeklyKey = weeklyRunWeekRef.current;
+          if (weeklyKey) {
+            weeklyRunWeekRef.current = null;
+            setWeeklyStreak(recordWeeklyCompletion(weeklyKey, ms).record.streak);
+          }
+          const wasFirstWin = profileRef.current.matchesCompleted === 0;
+          const outcome = finishedMaze.isProcedural
+            ? { isNewBest: Boolean(summary?.isNewGhostPb), previousBestMs: undefined, unlockedNextMazeName: undefined }
+            : recordMatchVictoryStats(finishedMaze.id, ms);
+          setVictoryActionError(null);
+          setVictoryInfo({
+            maze: finishedMaze,
+            isSolo: true,
+            elapsedMs: ms,
+            winnerName: profileRef.current.displayName || 'Solo Explorer',
+            isNewBest: outcome.isNewBest,
+            previousBestMs: outcome.previousBestMs,
+            unlockedNextMazeName: outcome.unlockedNextMazeName,
+            medal: summary?.medal ?? evaluateMedal(ms, finishedMaze.parTimesMs),
+            splits: summary?.splits,
+            isNewGhostPb: summary?.isNewGhostPb,
+            rivalStandings: summary?.rivalStandings,
+            recap: engineRef.current?.getRecapData() ?? undefined,
+            firstWin: wasFirstWin,
+          });
+          beginOutdoorCelebration();
+        },
+        onExitProximityChange: (near, dist) => {
+          setNearExit(near);
+          setExitDistanceMeters(dist);
+        },
+        onContextLost: (lost) => {
+          setWebglLost(lost);
+        },
+        onFpsUpdate: (measuredFps) => {
+          if (settingsRef.current.showFps && screenRef.current === 'playing') {
+            setFps(measuredFps);
+          }
+        },
+        onTorchStateChange: (enabled) => {
+          setTorchEnabled(enabled);
+        },
+        onLanternModeChange: (mode) => {
+          setLanternMode(mode);
+        },
+        onWorldStateChange: (ws) => {
+          setWorldState(ws);
+        },
+        onMarkerChargesChange: (charges, max) => {
+          setMarkerCharges(charges);
+          setMaxMarkerCharges(max);
+        },
+        onSwitchPromptChange: (prompt) => {
+          setSwitchPrompt(prompt);
+        },
+        onSplitRecorded: (split) => {
+          setLatestSplit(split);
+          if (latestSplitTimerRef.current !== null) {
+            window.clearTimeout(latestSplitTimerRef.current);
+          }
+          latestSplitTimerRef.current = window.setTimeout(() => {
+            setLatestSplit(null);
+            latestSplitTimerRef.current = null;
+          }, 3600);
+        },
+        onHudHint: (msg) => {
+          pushNotice(msg, 2800);
+        },
+        onGhostStatusChange: (targetMs) => {
+          setGhostTargetMs(targetMs);
+        },
+      },
+      settingsRef.current,
+      webrtc,
+    );
+    engineRef.current = engine;
+    engine.setRenderPaused(true);
+    engine.enterBackdropMode(
+      initialMazeRef.current,
+      settingsRef.current.graphicsQuality,
+      rulesRef.current,
+    );
+
+    network.connect({
+      onConnectionChange: (isConn, reason) =>
+        callbacksRef.current().onConnectionChange(isConn, reason),
+      onMatchState: (s) => callbacksRef.current().onMatchState(s),
+      onMatchStarted: (s) => callbacksRef.current().onMatchStarted(s),
+      onWorldState: (ws) => callbacksRef.current().onWorldState?.(ws),
+      onMarkerPlaced: (m) => callbacksRef.current().onMarkerPlaced?.(m),
+      onWorldPing: (p) => callbacksRef.current().onWorldPing?.(p),
+      onPlayerMoved: (p) => callbacksRef.current().onPlayerMoved(p),
+      onPlayerExited: (p) => callbacksRef.current().onPlayerExited(p),
+      onVictory: (s) => callbacksRef.current().onVictory(s),
+      onMatchClosed: (p) => callbacksRef.current().onMatchClosed?.(p),
+      onLobbyKicked: (p) => callbacksRef.current().onLobbyKicked?.(p),
+      onQuickCallout: (c) => callbacksRef.current().onQuickCallout?.(c),
+      onChatMessage: (m) => callbacksRef.current().onChatMessage(m),
+      onEmote: (p) => callbacksRef.current().onEmote?.(p),
+      onWebRTCOffer: (p) => callbacksRef.current().onWebRTCOffer(p),
+      onWebRTCAnswer: (p) => callbacksRef.current().onWebRTCAnswer(p),
+      onWebRTCIce: (p) => callbacksRef.current().onWebRTCIce(p),
+      onPeerVoiceState: (p) => callbacksRef.current().onPeerVoiceState(p),
+    });
+
+    return () => {
+      if (hudNoticeTimerRef.current !== null) {
+        window.clearTimeout(hudNoticeTimerRef.current);
+      }
+      if (latestSplitTimerRef.current !== null) {
+        window.clearTimeout(latestSplitTimerRef.current);
+      }
+      if (calloutAlertTimerRef.current !== null) {
+        window.clearTimeout(calloutAlertTimerRef.current);
+      }
+      if (celebrationIntervalRef.current !== null) {
+        window.clearInterval(celebrationIntervalRef.current);
+      }
+      webrtc.cleanupAll();
+      network.disconnect();
+      engine.dispose();
+      audio.dispose();
+    };
+  }, [beginOutdoorCelebration, pushNotice, recordMatchVictoryStats]);
+
+  // Honour the in-app Reduce Motion setting for CSS animations and the victory particles.
+  useEffect(() => {
+    document.documentElement.classList.toggle('reduce-motion', settings.reducedMotion);
+  }, [settings.reducedMotion]);
+
+  // Music mood follows the screen: separate lobby loop, one match loop, Royale tension, victory sting.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (screen === 'victory') audio.setMusicScene('victory');
+    else if (screen === 'playing') audio.setMusicScene(match?.rules.royale ? 'royale' : 'match');
+    else audio.setMusicScene('lobby');
+  }, [screen, match?.rules.royale]);
+
+  // The chosen character colours the local footstep timbre (the sprite hovers instead).
+  useEffect(() => {
+    audioRef.current?.setLocalCharacter(profile.characterId);
+  }, [profile.characterId]);
+
+  // Synchronize 3D courtyard showcase diorama when in the lobby
+  const effectiveLobbyColorIndex = useMemo(() => {
+    const p = match?.players.find((pl) => pl.id === localPlayerId);
+    return p?.colorIndex ?? profile.colorIndex;
+  }, [match, localPlayerId, profile.colorIndex]);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setRenderPaused(screen === 'splash' || screen === 'loadingMatch');
+    if (screen === 'lobby') {
+      const lobbySeed = match ? `${match.matchId}:${selectedMazeDef.id}:lobby` : undefined;
+      engine.enterLobbyDiorama(
+        selectedMazeDef,
+        match?.players ?? [],
+        profile.displayName,
+        effectiveLobbyColorIndex,
+        settings.graphicsQuality,
+        effectiveRules,
+        lobbySeed,
+        profile.characterId,
+      );
+    }
+  }, [screen, selectedMazeDef.id, settings.graphicsQuality, effectiveRules, match?.matchId]);
+
+  useEffect(() => {
+    if (screen !== 'lobby') return;
+    engineRef.current?.syncLobbyDioramaSquad(
+      match?.players ?? [],
+      profile.displayName,
+      effectiveLobbyColorIndex,
+      profile.characterId,
+    );
+  }, [screen, match?.players, profile.displayName, effectiveLobbyColorIndex, profile.characterId]);
+
+  useEffect(() => {
+    const overlayBlockingKeys =
+      showSettings ||
+      showHandbook ||
+      showMapDrawer ||
+      showIdentityModal ||
+      showHudEditor ||
+      showEndlessModal;
+    engineRef.current?.setActionKeysSuppressed(overlayBlockingKeys);
+  }, [
+    showSettings,
+    showHandbook,
+    showMapDrawer,
+    showIdentityModal,
+    showHudEditor,
+    showEndlessModal,
+  ]);
+
+  // Live elapsed time while exploring (solo freezes on pause/exit; co-op freezes once the local player exits).
+  // The HUD's stopwatch polls this itself, so the app does not re-render ten times a second.
+  const getLiveElapsedMs = useCallback((): number => {
+    if (isSoloRef.current && engineRef.current) {
+      return engineRef.current.getActiveSoloElapsedMs();
+    }
+    const selfId = networkRef.current?.getSocketId() || '';
+    const selfPlayer = matchRef.current?.players.find((p) => p.id === selfId);
+    if (selfPlayer?.reachedExit && typeof selfPlayer.exitTimeMs === 'number') {
+      return selfPlayer.exitTimeMs;
+    }
+    return performance.now() - playStartTimestampRef.current;
+  }, []);
+
+  // Global Escape handling for Settings, Handbook, Map Drawer, Profile Modal & Pause Menu
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (showHudEditor) {
+        e.preventDefault();
+        setShowHudEditor(false);
+        setShowSettings(true);
+      } else if (showSettings) {
+        e.preventDefault();
+        setShowSettings(false);
+      } else if (showHandbook) {
+        e.preventDefault();
+        setShowHandbook(false);
+      } else if (showMapDrawer) {
+        e.preventDefault();
+        setShowMapDrawer(false);
+      } else if (showIdentityModal) {
+        e.preventDefault();
+        pendingActionRef.current = null;
+        setShowIdentityModal(false);
+      } else if (screenRef.current === 'playing' && pausedRef.current) {
+        e.preventDefault();
+        setPaused(false);
+        engineRef.current?.setPaused(false);
+        if (!landscape.isTouchDevice && !pointerLockFallback) {
+          engineRef.current?.requestPointerLock();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    showHudEditor,
+    showSettings,
+    showHandbook,
+    showMapDrawer,
+    showIdentityModal,
+    landscape.isTouchDevice,
+    pointerLockFallback,
+  ]);
+
+  const handleUpdateSettings = useCallback((next: PlayerSettings) => {
+    setSettings(next);
+    saveSettings(next);
+    audioRef.current?.applySettings(next);
+    webrtcRef.current?.setProximityEnabled(next.proximityVoice);
+    engineRef.current?.applySettings(next);
+  }, []);
+
+  const handleToggleAudioMute = useCallback(() => {
+    audioRef.current?.playUIClick();
+    handleUpdateSettings({ ...settingsRef.current, muted: !settingsRef.current.muted });
+  }, [handleUpdateSettings]);
+
+  const ensureIdentityThen = useCallback((action: () => void) => {
+    if (profileRef.current.displayName.trim().length >= 2) {
+      action();
+    } else {
+      pendingActionRef.current = action;
+      setShowIdentityModal(true);
+    }
+  }, []);
+
+  const handleChangeRules = useCallback(
+    (nextRules: MazeRuleConfig) => {
+      audioRef.current?.playUIClick();
+      const previousRules = rulesRef.current;
+      const previousSettings = settingsRef.current;
+
+      // Explain a feature the first time it is switched on, in the lobby only.
+      if (nextRules.ghostEnabled && !previousRules.ghostEnabled) maybeShowFeatureTip('ghost');
+      if (nextRules.relicHunt && !previousRules.relicHunt) maybeShowFeatureTip('relic');
+      if (nextRules.royale && !previousRules.royale) maybeShowFeatureTip('royale');
+      setRules(nextRules);
+      handleUpdateSettings({
+        ...settingsRef.current,
+        preferredRelicHunt: nextRules.relicHunt,
+        preferredTimeOfDay: nextRules.timeOfDay,
+        preferredWeatherOverride: nextRules.weatherOverride,
+        preferredGhostEnabled: nextRules.ghostEnabled,
+      });
+      engineRef.current?.setAtmosphereRules(nextRules);
+
+      if (matchRef.current && matchRef.current.hostId === localPlayerId) {
+        void networkRef.current?.updateLobbyConfig({ rules: nextRules }).then((res) => {
+          if (!res.ok) {
+            // The server rejected the change: roll the UI back to what it had.
+            setRules(previousRules);
+            handleUpdateSettings(previousSettings);
+            engineRef.current?.setAtmosphereRules(previousRules);
+            setLobbyError(res.error || 'Could not update squad rules.');
+          } else if (res.data) {
+            setMatch(res.data);
+          }
+        });
+      }
+    },
+    [handleUpdateSettings, localPlayerId, maybeShowFeatureTip],
+  );
+
+  const handleSelectMazeFromDrawer = useCallback(
+    (maze: MazeDefinition) => {
+      audioRef.current?.playUIClick();
+      setProceduralParams(null);
+      setProceduralMazeDef(null);
+      setSelectedMazeId(maze.id);
+
+      if (matchRef.current && matchRef.current.hostId === localPlayerId) {
+        void networkRef.current?.selectLobbyMaze(maze.id, null).then((res) => {
+          if (!res.ok) {
+            setLobbyError(res.error || 'Could not update squad map.');
+          } else if (res.data) {
+            setMatch(res.data);
+          }
+        });
+      }
+    },
+    [localPlayerId],
+  );
+
+  /** Rules for a solo launch: story levels use their own fixed rules, everything else uses the player's choices. */
+  const soloRulesFor = useCallback((maze: MazeDefinition): MazeRuleConfig => {
+    const base = rulesRef.current;
+    const story = maze.story;
+    if (story && queueModeRef.current === 'campaign') {
+      return { ...base, relicHunt: story.rules.marble, ghostEnabled: story.rules.ghost, royale: story.rules.royale };
+    }
+    return { ...base };
+  }, []);
+
+  const beginSoloRun = useCallback(
+    (maze: MazeDefinition, launchRules: MazeRuleConfig) => {
+      clearCelebrationTimer();
+      audioRef.current?.unlockAndStartAmbient();
+      audioRef.current?.playUIClick();
+      soloRulesRef.current = launchRules;
+      weeklyRunWeekRef.current = weeklyWeekKeyFromMazeId(maze.id);
+      setStoryRuleOverride(maze.story && queueModeRef.current === 'campaign' ? launchRules : null);
+      setBriefing(null);
+      setSelectedMazeId(maze.id);
+      setIsSolo(true);
+      setPaused(false);
+      setShowMapDrawer(false);
+      setShowEndlessModal(false);
+      setLatestSplit(null);
+      setNearExit(false);
+      setVictoryInfo(null);
+      setHudNotice(null);
+      pendingMatchRef.current = { isSolo: true, maze };
+      setLoadingMaze(maze);
+      setScreen('loadingMatch');
+    },
+    [clearCelebrationTimer],
+  );
+
+  const handleStartSoloRun = useCallback(
+    (maze: MazeDefinition, options?: { skipBriefing?: boolean }) => {
+      const launchRules = soloRulesFor(maze);
+      if (options?.skipBriefing) {
+        beginSoloRun(maze, launchRules);
+        return;
+      }
+      audioRef.current?.playUIClick();
+      setBriefing({ maze, mode: 'solo', rules: launchRules });
+    },
+    [beginSoloRun, soloRulesFor],
+  );
+
+  const handleSelectProcedural = useCallback(
+    (params: ProceduralMazeParams, launchImmediately: boolean) => {
+      audioRef.current?.playUIClick();
+      maybeShowFeatureTip(params.isWeekly ? 'weekly' : params.isDaily ? 'daily' : 'endless');
+      const maze = generateProceduralMaze(params);
+      setProceduralParams(params);
+      setProceduralMazeDef(maze);
+      setSelectedMazeId(maze.id);
+      if (!matchRef.current && queueMode === 'campaign') {
+        setQueueMode('freeplay');
+      }
+      setShowEndlessModal(false);
+      setShowMapDrawer(false);
+
+      if (matchRef.current && matchRef.current.hostId === localPlayerId) {
+        void networkRef.current
+          ?.updateLobbyConfig({ mazeId: maze.id, proceduralParams: params })
+          .then((res) => {
+            if (!res.ok) {
+              setLobbyError(res.error || 'Could not set procedural map.');
+            } else if (res.data) {
+              setMatch(res.data);
+            }
+          });
+      } else if (launchImmediately && !matchRef.current) {
+        handleStartSoloRun(maze);
+      }
+    },
+    [handleStartSoloRun, localPlayerId, queueMode, maybeShowFeatureTip],
+  );
+
+  const handleSelectDailyTrial = useCallback(() => {
+    const daily = getDailyMazeParams();
+    handleSelectProcedural(daily, false);
+  }, [handleSelectProcedural]);
+
+  const handleSelectWeeklyTrial = useCallback(() => {
+    const weekly = getWeeklyMazeParams();
+    handleSelectProcedural(weekly, false);
+  }, [handleSelectProcedural]);
+
+  const handleCreateTeamCode = useCallback(() => {
+    audioRef.current?.unlockAndStartAmbient();
+    audioRef.current?.playUIClick();
+    setLobbyError(null);
+    setQueueMode('private');
+    ensureIdentityThen(async () => {
+      const { displayName, colorIndex, characterId } = profileRef.current;
+      setIsSearching(true);
+      const res = await networkRef.current!.createPrivateRoom(
+        selectedMazeDef.id,
+        displayName,
+        colorIndex,
+        selectedMazeDef.isProcedural ? proceduralParams ?? undefined : undefined,
+        rulesRef.current,
+        characterId,
+      );
+      setIsSearching(false);
+      if (!res.ok || !res.data) {
+        setLobbyError(res.error || 'Could not create squad code.');
+        return;
+      }
+      const selfId = networkRef.current?.getSocketId() || '';
+      setSelectedMazeId(res.data.mazeId);
+      setMatch(res.data);
+      setLocalPlayerId(selfId);
+      setPeerVoiceStates({});
+      setMessages([]);
+      if (selfId) {
+        webrtcRef.current?.syncPeers(
+          selfId,
+          res.data.players.map((p) => p.id),
+          res.data.matchId,
+        );
+      }
+    });
+  }, [selectedMazeDef.id, selectedMazeDef.isProcedural, proceduralParams, ensureIdentityThen]);
+
+  const handleLaunchAction = useCallback(() => {
+    requestAutoFullscreen();
+    audioRef.current?.unlockAndStartAmbient();
+    audioRef.current?.playUIClick();
+    setLobbyError(null);
+
+    if (matchRef.current) {
+      if (matchRef.current.hostId === localPlayerId) {
+        void networkRef.current?.startMatch().then((res) => {
+          if (!res.ok) {
+            setLobbyError(res.error || 'Unable to start match.');
+          }
+        });
+      }
+      return;
+    }
+
+    if (queueMode === 'campaign' || queueMode === 'freeplay') {
+      handleStartSoloRun(selectedMazeDef);
+      return;
+    }
+
+    ensureIdentityThen(async () => {
+      const { displayName, colorIndex } = profileRef.current;
+      setIsSearching(true);
+
+      const procArg = selectedMazeDef.isProcedural ? proceduralParams ?? undefined : undefined;
+      // Squad rooms are private: the host creates a room and shares its code with friends.
+      const res = await networkRef.current!.createPrivateRoom(
+        selectedMazeDef.id,
+        displayName,
+        colorIndex,
+        procArg,
+        rulesRef.current,
+        profileRef.current.characterId,
+      );
+
+      setIsSearching(false);
+      if (!res.ok || !res.data) {
+        setLobbyError(res.error || 'Could not enter squad room.');
+        return;
+      }
+
+      const selfId = networkRef.current?.getSocketId() || '';
+      setSelectedMazeId(res.data.mazeId);
+      setMatch(res.data);
+      setLocalPlayerId(selfId);
+      setPeerVoiceStates({});
+      setMessages([]);
+      if (selfId) {
+        webrtcRef.current?.syncPeers(
+          selfId,
+          res.data.players.map((p) => p.id),
+          res.data.matchId,
+        );
+      }
+    });
+  }, [localPlayerId, queueMode, selectedMazeDef, handleStartSoloRun, ensureIdentityThen]);
+
+  const handleJoinPrivateCode = useCallback(
+    (roomCode: string) => {
+      ensureIdentityThen(async () => {
+        audioRef.current?.unlockAndStartAmbient();
+        audioRef.current?.playUIClick();
+        setLobbyError(null);
+        setIsSearching(true);
+        const { displayName, colorIndex, characterId } = profileRef.current;
+        const res = await networkRef.current!.joinPrivateRoom(
+          roomCode,
+          displayName,
+          colorIndex,
+          characterId,
+        );
+        setIsSearching(false);
+        if (!res.ok || !res.data) {
+          setLobbyError(res.error || 'Could not join squad code.');
+          return;
+        }
+        const selfId = networkRef.current?.getSocketId() || '';
+        setQueueMode('private');
+        setSelectedMazeId(res.data.mazeId);
+        setMatch(res.data);
+        setLocalPlayerId(selfId);
+        setPeerVoiceStates({});
+        setMessages([]);
+        if (selfId) {
+          webrtcRef.current?.syncPeers(
+            selfId,
+            res.data.players.map((p) => p.id),
+            res.data.matchId,
+          );
+        }
+      });
+    },
+    [ensureIdentityThen],
+  );
+
+  const verifyCoreAppResources = useCallback(
+    async (onStep: (label: string, pct: number) => void) => {
+      onStep('Loading Game...', 20);
+      const catalog = validateMazeCatalog([...MAZES]);
+      if (!catalog.valid) {
+        throw new Error(catalog.errors[0] || 'Unable to load game mazes.');
+      }
+
+      let waitedMs = 0;
+      while (!engineRef.current && waitedMs < 3000) {
+        await new Promise((r) => window.setTimeout(r, 16));
+        waitedMs += 16;
+      }
+      if (!engineRef.current) {
+        throw new Error('3D graphics engine failed to initialize.');
+      }
+
+      await engineRef.current.verifyCoreResources(onStep, {
+        maze: initialMazeRef.current,
+        localName: profileRef.current.displayName,
+        localColorIndex: profileRef.current.colorIndex,
+        quality: settingsRef.current.graphicsQuality,
+        rules: rulesRef.current,
+      });
+
+      onStep('Loading Game...', 88);
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await Promise.race([
+          document.fonts.ready,
+          new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+        ]);
+      }
+
+      onStep('Loading Game...', 95);
+      audioRef.current?.prepareResources();
+      onStep('Loading Game...', 100);
+    },
+    [],
+  );
+
+  const prepareMatchLaunchResources = useCallback(
+    async (onStep: (label: string, pct: number) => void) => {
+      const engine = engineRef.current;
+      if (!engine) {
+        throw new Error('3D engine unavailable.');
+      }
+      const launch = pendingMatchRef.current;
+      const targetMaze = launch?.maze ?? selectedMazeDef;
+      const snap = launch?.snapshot;
+      const isSoloLaunch = !launch || launch.isSolo || !snap;
+      const atmosphereSeed =
+        !isSoloLaunch && snap
+          ? `${snap.matchId}:${snap.mazeId}:${snap.startedAt ?? 0}`
+          : undefined;
+
+      await engine.prepareMatchResources(
+        {
+          isSolo: isSoloLaunch,
+          maze: targetMaze,
+          players: snap?.players,
+          localPlayerId: launch?.selfId || networkRef.current?.getSocketId() || '',
+          quality: settingsRef.current.graphicsQuality,
+          rules: snap?.rules ?? soloRulesRef.current,
+          initialWorldState: snap?.worldState,
+          atmosphereSeed,
+        },
+        onStep,
+      );
+    },
+    [selectedMazeDef],
+  );
+
+  const handleMatchLoadingComplete = useCallback(() => {
+    const launch = pendingMatchRef.current;
+    const targetMaze = launch?.maze ?? selectedMazeDef;
+
+    playStartTimestampRef.current = performance.now();
+    setElapsedMs(0);
+    setScreen('playing');
+
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    if (!launch || launch.isSolo || !launch.snapshot) {
+      engine.spawnPreparedMatch({
+        isSolo: true,
+        maze: targetMaze,
+        localDisplayName: profileRef.current.displayName,
+        localColorIndex: profileRef.current.colorIndex,
+        quality: settingsRef.current.graphicsQuality,
+        rules: soloRulesRef.current,
+      });
+    } else {
+      const snap = launch.snapshot;
+      engine.spawnPreparedMatch({
+        isSolo: false,
+        maze: targetMaze,
+        players: snap.players,
+        localPlayerId: launch.selfId || networkRef.current?.getSocketId() || '',
+        localDisplayName: profileRef.current.displayName,
+        localColorIndex: effectiveLobbyColorIndex,
+        quality: settingsRef.current.graphicsQuality,
+        rules: snap.rules,
+        initialWorldState: snap.worldState,
+        atmosphereSeed: `${snap.matchId}:${snap.mazeId}:${snap.startedAt ?? 0}`,
+      });
+      // The server starts the run clock when the starting gate opens.
+      const gateRemainingMs = Math.max(0, (snap.startedAt ?? Date.now()) - Date.now());
+      engine.beginGateIntro(gateRemainingMs);
+      playStartTimestampRef.current = performance.now() + gateRemainingMs;
+      // No post-spawn briefing: feature explanations live in the lobby only.
+    }
+
+  }, [selectedMazeDef, effectiveLobbyColorIndex]);
+
+  const handleLeaveToLobby = useCallback(async () => {
+    clearCelebrationTimer();
+    engineRef.current?.stopSpectating();
+    engineRef.current?.stopExitCelebration();
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.cleanupAll();
+    await networkRef.current?.leaveMatch();
+    pendingMatchRef.current = null;
+    setStoryRuleOverride(null);
+    setBriefing(null);
+    setMatch(null);
+    setMessages([]);
+    setPeerVoiceStates({});
+    setPaused(false);
+    setVictoryInfo(null);
+    setVictoryActionError(null);
+    setLobbyError(null);
+    setConnectionError(null);
+    setHudNotice(null);
+    setNearExit(false);
+    setScreen('lobby');
+  }, [clearCelebrationTimer]);
+
+  // Host-only: the server resets the room and broadcasts a fresh match start.
+  const handleRematch = useCallback(async () => {
+    audioRef.current?.playUIClick();
+    setVictoryActionError(null);
+    const res = await networkRef.current?.rematch();
+    if (!res?.ok) {
+      const message = res?.error ?? 'Could not start the rematch.';
+      setVictoryActionError(message);
+      setHudNotice(message);
+    }
+  }, []);
+
+  // Any squad member can bring the finished room back to its waiting state.
+  // The party and voice session stay alive; only the run state is reset.
+  const handleReturnToSquadRoom = useCallback(async () => {
+    clearCelebrationTimer();
+    engineRef.current?.stopSpectating();
+    engineRef.current?.stopExitCelebration();
+    audioRef.current?.playUIClick();
+    setVictoryActionError(null);
+    const res = await networkRef.current?.returnToRoom();
+    if (!res?.ok) {
+      const message = res?.error ?? 'Could not return to the squad room.';
+      setVictoryActionError(message);
+      setHudNotice(message);
+      return;
+    }
+    setVictoryActionError(null);
+    setPaused(false);
+    setShowMapDrawer(false);
+    setVictoryInfo(null);
+    setHudNotice(null);
+    setCalloutAlert(null);
+    setLatestSplit(null);
+    setNearExit(false);
+    setScreen('lobby');
+  }, [clearCelebrationTimer]);
+
+  const handleResume = useCallback(() => {
+    audioRef.current?.playUIClick();
+    setPaused(false);
+    engineRef.current?.setPaused(false);
+    engineRef.current?.requestPointerLock();
+  }, []);
+
+  const handleRestartSolo = useCallback(() => {
+    const activeMaze = pendingMatchRef.current?.maze ?? selectedMazeDef;
+    setPaused(false);
+    handleStartSoloRun(activeMaze, { skipBriefing: true });
+  }, [handleStartSoloRun, selectedMazeDef]);
+
+  const handleSendChat = useCallback(async (text: string) => {
+    setChatError(null);
+    const res = await networkRef.current!.sendChat(text);
+    if (!res.ok) {
+      setChatError(res.error || 'Message could not be sent.');
+    }
+  }, []);
+
+  const handleSendCallout = useCallback(
+    async (calloutId: QuickCalloutId) => {
+      const res = await networkRef.current?.sendQuickCallout(calloutId);
+      if (res && !res.ok && res.error) {
+        pushNotice(res.error, 1800);
+      }
+    },
+    [pushNotice],
+  );
+
+  const handleCalloutWheelOpenChange = useCallback((open: boolean) => {
+    calloutWheelOpenRef.current = open;
+    engineRef.current?.setActionKeysSuppressed(open);
+  }, []);
+
+  // In-game customizable quick-chat macro keyboard shortcut execution
+  useEffect(() => {
+    const onMacroKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (screenRef.current !== 'playing' || pausedRef.current) return;
+      if (
+        showSettings ||
+        showHandbook ||
+        showMapDrawer ||
+        showIdentityModal ||
+        showHudEditor ||
+        showEndlessModal ||
+        calloutWheelOpenRef.current
+      ) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const macro = settingsRef.current.quickChatMacros.find(
+        (m) => m.keyCode && m.keyCode === e.code && m.phrase.trim().length > 0,
+      );
+      if (!macro) return;
+
+      const now = performance.now();
+      if (now - lastMacroSentAtRef.current < 700) return;
+      lastMacroSentAtRef.current = now;
+
+      e.preventDefault();
+      audioRef.current?.playUIClick();
+      const keyLabel = formatMacroKeyLabel(macro.keyCode);
+
+      if (isSoloRef.current) {
+        pushNotice(`Quick-Chat [${keyLabel}]: ${macro.phrase}`, 2200);
+      } else if (settingsRef.current.ageGroup === 'under_13') {
+        pushNotice('Team chat is disabled in Under 13 safety mode.', 2200);
+      } else {
+        void handleSendChat(macro.phrase);
+        pushNotice(`Team Chat [${keyLabel}]: ${macro.phrase}`, 2200);
+      }
+    };
+
+    window.addEventListener('keydown', onMacroKeyDown);
+    return () => window.removeEventListener('keydown', onMacroKeyDown);
+  }, [
+    handleSendChat,
+    pushNotice,
+    showEndlessModal,
+    showHandbook,
+    showHudEditor,
+    showIdentityModal,
+    showMapDrawer,
+    showSettings,
+  ]);
+
+  const handleVirtualJoystick = useCallback((x: number, y: number) => {
+    engineRef.current?.setVirtualJoystick(x, y);
+  }, []);
+
+  const handleTouchLook = useCallback((dx: number, dy: number) => {
+    engineRef.current?.applyTouchLook(dx, dy);
+  }, []);
+
+  const handleTouchSprint = useCallback((active: boolean) => {
+    engineRef.current?.setTouchSprint(active);
+  }, []);
+
+  const handleOpenHandbook = useCallback(() => {
+    audioRef.current?.playUIClick();
+    audioRef.current?.playPageTurn();
+    if (screenRef.current === 'playing') {
+      engineRef.current?.releasePointerLock(true);
+    }
+    setShowHandbook(true);
+  }, []);
+
+  const handleCloseHandbook = useCallback(() => {
+    audioRef.current?.playUIClick();
+    setShowHandbook(false);
+  }, []);
+
+  const handleToggleTorch = useCallback(() => {
+    engineRef.current?.toggleTorch();
+  }, []);
+
+  const handleToggleLanternMode = useCallback(() => {
+    engineRef.current?.toggleLanternMode();
+  }, []);
+
+  const handleSelectLanternColor = useCallback(
+    (lanternColor: LanternColorId) => {
+      audioRef.current?.playUIClick();
+      handleUpdateSettings({ ...settingsRef.current, lanternColor });
+    },
+    [handleUpdateSettings],
+  );
+
+  const handleChangeAmbientVolume = useCallback(
+    (ambientVolume: number) => {
+      handleUpdateSettings({ ...settingsRef.current, ambientVolume });
+    },
+    [handleUpdateSettings],
+  );
+
+  const handleSelectFootstepSound = useCallback(
+    (footstepSound: FootstepSoundStyle) => {
+      audioRef.current?.playUIClick();
+      handleUpdateSettings({ ...settingsRef.current, footstepSound });
+      audioRef.current?.playFootstep(false, 0.72, 'flagstone');
+    },
+    [handleUpdateSettings],
+  );
+
+  const handleToggleShowCompass = useCallback(() => {
+    audioRef.current?.playUIClick();
+    handleUpdateSettings({
+      ...settingsRef.current,
+      showCompass: !settingsRef.current.showCompass,
+    });
+  }, [handleUpdateSettings]);
+
+  const handleResetLanternSettings = useCallback(() => {
+    audioRef.current?.playUIClick();
+    handleUpdateSettings({
+      ...settingsRef.current,
+      ...LANTERN_DEFAULT_VALUES,
+    });
+    engineRef.current?.setTorch(true);
+    engineRef.current?.setLanternMode(LANTERN_DEFAULT_VALUES.defaultLanternMode);
+    setTorchEnabled(true);
+    setLanternMode(LANTERN_DEFAULT_VALUES.defaultLanternMode);
+  }, [handleUpdateSettings]);
+
+  const handleResetAudioSettings = useCallback(() => {
+    audioRef.current?.playUIClick();
+    handleUpdateSettings({
+      ...settingsRef.current,
+      ...AUDIO_DEFAULT_VALUES,
+    });
+    webrtcRef.current?.setSpeakerEnabled(true);
+    webrtcRef.current?.setMuted(false);
+  }, [handleUpdateSettings]);
+
+  const handleDeployMarker = useCallback(() => {
+    engineRef.current?.deployTrailMarker();
+  }, []);
+
+  const handleSendPing = useCallback(() => {
+    engineRef.current?.sendCenterPing();
+  }, []);
+
+  const handleActivateSwitch = useCallback(() => {
+    engineRef.current?.activateNearestSwitch();
+  }, []);
+
+  const handleEnableMic = useCallback(() => {
+    maybeShowFeatureTip('mic', true);
+    audioRef.current?.unlockAndStartAmbient();
+    void webrtcRef.current?.enableMicrophone();
+  }, [maybeShowFeatureTip]);
+
+  const handleDisableMic = useCallback(() => {
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.disableMicrophone();
+  }, []);
+
+  const handleToggleVoiceMute = useCallback(() => {
+    audioRef.current?.unlockAndStartAmbient();
+    webrtcRef.current?.toggleMute();
+  }, []);
+
+  const handleToggleSpeaker = useCallback(() => {
+    maybeShowFeatureTip('speaker', true);
+    audioRef.current?.unlockAndStartAmbient();
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.toggleSpeaker();
+  }, [maybeShowFeatureTip]);
+
+  const handleKickPlayer = useCallback(async (targetPlayerId: string) => {
+    audioRef.current?.playUIClick();
+    setLobbyError(null);
+    const res = await networkRef.current?.kickPlayer(targetPlayerId);
+    if (res && !res.ok) {
+      setLobbyError(res.error || 'Could not remove teammate.');
+    } else if (res?.ok && res.data) {
+      setMatch(res.data);
+    }
+  }, []);
+
+  const handleTogglePeerLocalMute = useCallback((peerId: string) => {
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.togglePeerLocalMute(peerId);
+  }, []);
+
+  const handleTogglePeerVoiceMute = useCallback((peerId: string) => {
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.togglePeerVoiceMute(peerId);
+  }, []);
+
+  const handleTogglePeerAllAudioMute = useCallback((peerId: string) => {
+    audioRef.current?.playUIClick();
+    webrtcRef.current?.togglePeerAllAudioMute(peerId);
+  }, []);
+
+  const handleReconnectVoice = useCallback(() => {
+    audioRef.current?.unlockAndStartAmbient();
+    void webrtcRef.current?.reconnectFailedPeers();
+  }, []);
+
+  const handleResetVoiceSession = useCallback(() => {
+    audioRef.current?.unlockAndStartAmbient();
+    void webrtcRef.current?.resetVoiceSession();
+  }, []);
+
+  // Landscape-only play: freeze the engine while a touch device is held in portrait,
+  // and resume automatically (unless the player paused manually) once rotated back.
+  const showRotateOverlay = landscape.isTouchDevice && landscape.isPortrait;
+  const portraitFrozenRef = useRef(false);
+  useEffect(() => {
+    if (showRotateOverlay && screen === 'playing' && !pausedRef.current) {
+      portraitFrozenRef.current = true;
+      engineRef.current?.setPaused(true);
+    } else if (!showRotateOverlay && portraitFrozenRef.current) {
+      portraitFrozenRef.current = false;
+      if (screenRef.current === 'playing' && !pausedRef.current) {
+        engineRef.current?.setPaused(false);
+      }
+    }
+  }, [showRotateOverlay, screen]);
+
+  // Called from button presses (a user gesture, which browsers require) when the player starts or readies up.
+  const requestAutoFullscreen = useCallback(() => {
+    if (!settingsRef.current.autoFullscreen) return;
+    if (isFullscreenActive()) return;
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return; // installed apps have no browser bars
+    void enterLandscapeFullscreen();
+  }, []);
+
+  useFullscreenBackGuard(landscape.isFullscreen && screen === 'playing', (message) => pushNotice(message, 1800));
+
+  const handleEmote = useCallback((kind: EmoteKind) => {
+    audioRef.current?.playUIClick();
+    if (networkRef.current && matchRef.current) {
+      networkRef.current.sendEmote(kind); // the server echoes it back to everyone in the room, including you
+    } else {
+      engineRef.current?.playLocalEmote(kind);
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    audioRef.current?.playUIClick();
+    if (landscape.isFullscreen) {
+      void exitLandscapeFullscreen();
+    } else {
+      void enterLandscapeFullscreen();
+    }
+  }, [landscape.isFullscreen]);
+
+  const getCameraYaw = useCallback(() => {
+    return engineRef.current?.getCameraYaw() ?? 0;
+  }, []);
+
+  const handleLobbyDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+  }, []);
+
+  const handleLobbyPointerDownCapture = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    const isTextField = Boolean(
+      target?.closest('input, textarea, select, [contenteditable="true"]'),
+    );
+    engineRef.current?.setActionKeysSuppressed(isTextField);
+    if (!isTextField && target?.closest('[data-lobby-draggable="true"]') && e.pointerType === 'mouse') {
+      e.preventDefault();
+    }
+  }, []);
+
+  const handleLobbyTouchMoveCapture = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    const isTextField = Boolean(
+      target?.closest('input, textarea, select, [contenteditable="true"]'),
+    );
+    if (!isTextField && target?.closest('[data-lobby-draggable="true"]')) {
+      e.preventDefault();
+    }
+  }, []);
+
+  const canEditLobbyMap = !match || match.hostId === localPlayerId;
+  const victorySummary = useMemo(
+    () => (victoryInfo ? toMazeSummary(victoryInfo.maze) : activeMazeSummary),
+    [victoryInfo, activeMazeSummary],
+  );
+  const nextVictoryMaze = useMemo(
+    () =>
+      victoryInfo?.isSolo && victoryInfo.maze.story
+        ? getNextCampaignMaze(victoryInfo.maze.id)
+        : undefined,
+    [victoryInfo],
+  );
+
+  if (legalRoute) {
+    return <LegalPageRoute docId={legalRoute} />;
+  }
+
+  return (
+    <div className="flex h-dvh w-screen items-center justify-center overflow-hidden bg-[#06070a]">
+      <div className="landscape-stage relative overflow-hidden bg-[#0e1014]">
+        <Suspense fallback={null}>
+        {/* Dedicated Isolated WebGL2 Canvas Mount */}
+        <div
+          ref={canvasHostRef}
+          className="absolute inset-0 h-full w-full"
+          aria-label="3D Lantern Maze Viewport"
+        />
+
+        {screen === 'splash' && (
+          <SplashLoadingScreen
+            verifyResources={verifyCoreAppResources}
+            onReady={() => setScreen('lobby')}
+          />
+        )}
+
+        {screen === 'lobby' && showIntro && (
+          <IntroScreen
+            onContinue={() => {
+              audioRef.current?.playUIClick();
+              writeStoredFlag('labyrinth_intro_seen_v1', 'true');
+              setShowIntro(false);
+            }}
+            onSkip={() => {
+              audioRef.current?.playUIClick();
+              writeStoredFlag('labyrinth_intro_seen_v1', 'true');
+              setShowIntro(false);
+            }}
+          />
+        )}
+
+        {screen === 'lobby' && !showIntro && showOnboarding && (
+          <OnboardingModal
+            profile={profile}
+            onComplete={(name, colorIndex, ageGroup, characterId) => {
+              audioRef.current?.playUIClick();
+              const res = updateProfileIdentity(profileRef.current, name, colorIndex, undefined, characterId);
+              if (res.ok) {
+                setProfile(res.profile);
+              }
+              handleUpdateSettings({
+                ...settingsRef.current,
+                displayName: res.ok ? res.profile.displayName : settingsRef.current.displayName,
+                ageGroup,
+              });
+              if (ageGroup === 'under_13') {
+                setQueueMode('campaign');
+              }
+              writeStoredFlag('labyrinth_onboarding_done_v1', 'true');
+              recordTermsAcceptance(ageGroup);
+              setShowOnboarding(false);
+            }}
+          />
+        )}
+
+        {screen === 'lobby' && (
+          <div
+            className="pointer-events-none absolute inset-0 z-10"
+            onDragStart={handleLobbyDragStart}
+            onPointerDownCapture={handleLobbyPointerDownCapture}
+            onTouchMoveCapture={handleLobbyTouchMoveCapture}
+          >
+            <LobbyHub
+              profile={profile}
+              campaign={campaign}
+              connected={connected}
+              muted={settings.muted}
+              selectedMaze={selectedMazeDef}
+              rules={effectiveRules}
+              queueMode={queueMode}
+              match={match}
+              localPlayerId={localPlayerId}
+              isSearching={isSearching}
+              errorMessage={lobbyError}
+              voiceStatus={voiceStatus}
+              peerVoiceStates={peerVoiceStates}
+              messages={visibleMessages}
+              mutedChatPlayerIds={mutedChatPlayerIds}
+              onToggleTextMute={toggleTextMute}
+              onReportPlayer={(_id, name) => setReportTarget({ id: _id, name })}
+              onSelectMode={(m) => {
+                audioRef.current?.playUIClick();
+                setLobbyError(null);
+                setQueueMode(m);
+                if (m === 'campaign') {
+                  setMapDrawerMode('campaign');
+                  const currentCampMaze =
+                    MAZES.find((mz) => mz.order === campaignRef.current.currentLevelOrder) ??
+                    MAZES[0];
+                  if (!matchRef.current) {
+                    setProceduralParams(null);
+                    setProceduralMazeDef(null);
+                    setSelectedMazeId(currentCampMaze.id);
+                  }
+                } else if (m === 'freeplay') {
+                  setMapDrawerMode('freeplay');
+                }
+              }}
+              onChangeRules={handleChangeRules}
+              onOpenEndlessGenerator={() => {
+                audioRef.current?.playUIClick();
+                maybeShowFeatureTip('endless');
+                setShowEndlessModal(true);
+              }}
+              onSelectDailyTrial={handleSelectDailyTrial}
+              onSelectWeeklyTrial={handleSelectWeeklyTrial}
+              weeklyStreak={weeklyStreak}
+              inviteCode={inviteCode}
+              onOpenMapDrawer={() => {
+                audioRef.current?.playUIClick();
+                setMapDrawerMode(queueMode === 'campaign' ? 'campaign' : 'freeplay');
+                setShowMapDrawer(true);
+              }}
+              onEditProfile={() => {
+                audioRef.current?.playUIClick();
+                pendingActionRef.current = null;
+                setShowIdentityModal(true);
+              }}
+              onOpenSettings={() => {
+                audioRef.current?.playUIClick();
+                setShowSettings(true);
+              }}
+              onToggleMute={handleToggleAudioMute}
+              onRotateDiorama={(dx, dy) => engineRef.current?.rotateLobbyDiorama(dx, dy)}
+              onResetDioramaView={() => engineRef.current?.resetLobbyDioramaView()}
+              onCreateTeamCode={handleCreateTeamCode}
+              onLaunchAction={handleLaunchAction}
+              onJoinPrivateCode={handleJoinPrivateCode}
+              onToggleReady={(ready) => {
+                if (ready) requestAutoFullscreen();
+                void networkRef.current?.setReady(ready);
+              }}
+              onKickPlayer={(playerId) => void handleKickPlayer(playerId)}
+              onLeaveRoom={() => void handleLeaveToLobby()}
+              onEnableMic={handleEnableMic}
+              onDisableMic={handleDisableMic}
+              onToggleVoiceMute={handleToggleVoiceMute}
+              onToggleSpeaker={handleToggleSpeaker}
+              onTogglePeerVoiceMute={handleTogglePeerVoiceMute}
+              onTogglePeerAllAudioMute={handleTogglePeerAllAudioMute}
+              onReconnectVoice={handleReconnectVoice}
+              onResetVoiceSession={handleResetVoiceSession}
+              onSendChat={(txt) => void handleSendChat(txt)}
+              onSetVirtualJoystick={(x, y) => engineRef.current?.setVirtualJoystick(x, y)}
+              onSetTouchSprint={(active) => engineRef.current?.setTouchSprint(active)}
+              onLobbyDragStateChange={(active) => engineRef.current?.setActionKeysSuppressed(active)}
+              hudLayout={settings.hudLayout}
+              touchControlsMode={settings.touchControls}
+              under13Restricted={settings.ageGroup === 'under_13'}
+              onOpenHandbook={handleOpenHandbook}
+            />
+          </div>
+        )}
+
+        {screen === 'lobby' && showMapDrawer && (
+          <MapSelectorDrawer
+            mazes={MAZES}
+            selectedMaze={selectedMazeDef}
+            campaign={campaign}
+            mode={mapDrawerMode}
+            allUnlocked={Boolean(matchRef.current) || queueMode === 'private'}
+            canEdit={canEditLobbyMap}
+            onChangeMode={(nextMode) => {
+              audioRef.current?.playUIClick();
+              setMapDrawerMode(nextMode);
+              if (!matchRef.current && (queueMode === 'campaign' || queueMode === 'freeplay')) {
+                setQueueMode(nextMode);
+              }
+            }}
+            onSelectMaze={handleSelectMazeFromDrawer}
+            onOpenEndlessGenerator={() => {
+              audioRef.current?.playUIClick();
+              maybeShowFeatureTip('endless');
+              setShowMapDrawer(false);
+              setShowEndlessModal(true);
+            }}
+            onLaunchMaze={
+              !match && (queueMode === 'campaign' || queueMode === 'freeplay')
+                ? (maze) => {
+                    setShowMapDrawer(false);
+                    handleStartSoloRun(maze);
+                  }
+                : undefined
+            }
+            onClose={() => {
+              audioRef.current?.playUIClick();
+              setShowMapDrawer(false);
+            }}
+          />
+        )}
+
+        {screen === 'lobby' && showEndlessModal && (
+          <EndlessGeneratorModal
+            initialParams={proceduralParams}
+            canLaunchSolo={!match && (queueMode === 'campaign' || queueMode === 'freeplay')}
+            onSelectProcedural={handleSelectProcedural}
+            onClose={() => {
+              audioRef.current?.playUIClick();
+              setShowEndlessModal(false);
+            }}
+          />
+        )}
+
+        {showHandbook && (
+          <SurvivalHandbookModal
+            torchEnabled={torchEnabled}
+            lanternMode={lanternMode}
+            lanternColor={settings.lanternColor}
+            ambientVolume={settings.ambientVolume}
+            footstepSound={settings.footstepSound}
+            showCompass={settings.showCompass}
+            rules={effectiveRules}
+            micActive={voiceStatus.micStatus === 'active' && !voiceStatus.muted}
+            speakerEnabled={voiceStatus.speakerEnabled}
+            quickChatMacros={settings.quickChatMacros}
+            onToggleTorch={handleToggleTorch}
+            onToggleLanternMode={handleToggleLanternMode}
+            onSelectLanternColor={handleSelectLanternColor}
+            onChangeAmbientVolume={handleChangeAmbientVolume}
+            onSelectFootstepSound={handleSelectFootstepSound}
+            onToggleShowCompass={handleToggleShowCompass}
+            onChangeRules={handleChangeRules}
+            onToggleMic={handleToggleVoiceMute}
+            onToggleSpeaker={handleToggleSpeaker}
+            onResetLanternSettings={handleResetLanternSettings}
+            onResetAudioSettings={handleResetAudioSettings}
+            onPlayPageTurn={() => audioRef.current?.playPageTurn()}
+            onClose={handleCloseHandbook}
+          />
+        )}
+
+        {screen === 'loadingMatch' && (
+          <MatchLoadingScreen
+            maze={loadingMaze}
+            prepareResources={prepareMatchLaunchResources}
+            onComplete={handleMatchLoadingComplete}
+            onCancel={() => void handleLeaveToLobby()}
+          />
+        )}
+
+        {screen === 'playing' && (
+          <>
+            <GameHUD
+              maze={activeMazeSummary}
+              isSolo={isSolo}
+              elapsedMs={elapsedMs}
+              getElapsedMs={getLiveElapsedMs}
+              players={match?.players ?? []}
+              maxPlayers={match?.maxPlayers}
+              royale={Boolean(match?.rules.royale)}
+              royaleDeadlineAt={royaleDeadlineAt}
+              localPlayerId={localPlayerId}
+              pointerLocked={pointerLocked}
+              pointerLockFallback={pointerLockFallback}
+              nearExit={nearExit}
+              exitDistanceMeters={exitDistanceMeters}
+              messages={visibleMessages}
+              chatError={chatError}
+              voiceStatus={voiceStatus}
+              peerVoiceStates={peerVoiceStates}
+              audioMuted={settings.muted}
+              torchEnabled={torchEnabled}
+              lanternMode={lanternMode}
+              rules={effectiveRules}
+              worldState={worldState}
+              markerCharges={markerCharges}
+              maxMarkerCharges={maxMarkerCharges}
+              switchPrompt={switchPrompt}
+              latestSplit={latestSplit}
+              ghostTargetMs={ghostTargetMs}
+              touchControlsMode={settings.touchControls}
+              hudLayout={settings.hudLayout}
+              paused={paused}
+              showCompass={settings.showCompass}
+              showFps={settings.showFps}
+              fps={fps}
+              isFullscreen={landscape.isFullscreen}
+              isStandalone={landscape.isStandalone}
+              fullscreenSupported={landscape.fullscreenSupported}
+              calloutAlert={calloutAlert}
+              hudNotice={hudNotice}
+              getCameraYaw={getCameraYaw}
+              onVirtualJoystick={handleVirtualJoystick}
+              onTouchLook={handleTouchLook}
+              onTouchSprint={handleTouchSprint}
+              onToggleTorch={handleToggleTorch}
+              onToggleLanternMode={handleToggleLanternMode}
+              onDeployMarker={handleDeployMarker}
+              onEmote={handleEmote}
+              onSendPing={handleSendPing}
+              onActivateSwitch={handleActivateSwitch}
+              onToggleFullscreen={handleToggleFullscreen}
+              onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
+              onUnlockPointerForOverlay={() => engineRef.current?.unlockPointerForOverlay()}
+              onOpenPause={() => {
+                setPaused(true);
+                engineRef.current?.setPaused(true);
+              }}
+              onToggleAudioMute={handleToggleAudioMute}
+              onEnableMic={handleEnableMic}
+              onDisableMic={handleDisableMic}
+              onToggleVoiceMute={handleToggleVoiceMute}
+              onToggleSpeaker={handleToggleSpeaker}
+              onTogglePeerLocalMute={handleTogglePeerLocalMute}
+              onReconnectVoice={handleReconnectVoice}
+              onSendChat={(txt) => void handleSendChat(txt)}
+              onSendCallout={(id) => void handleSendCallout(id)}
+              onCalloutWheelOpenChange={handleCalloutWheelOpenChange}
+              celebrating={celebrationSecondsLeft !== null}
+              gateCountdown={gateCountdown}
+              onOpenHandbook={handleOpenHandbook}
+              spectating={spectate.active}
+              spectateTargetName={spectate.targetName}
+              onToggleSpectate={() => {
+                if (spectate.active) engineRef.current?.stopSpectating();
+                else engineRef.current?.startSpectating();
+              }}
+              onPrevSpectate={() => engineRef.current?.cycleSpectating(-1)}
+              onNextSpectate={() => engineRef.current?.cycleSpectating(1)}
+            />
+          </>
+        )}
+
+        {screen === 'playing' &&
+          celebrationSecondsLeft !== null &&
+          victoryInfo && (
+            <VictoryCelebrationBanner
+              isSolo={victoryInfo.isSolo}
+              elapsedMs={victoryInfo.elapsedMs}
+              winnerName={victoryInfo.winnerName}
+              players={match?.players ?? []}
+              medal={victoryInfo.medal}
+              secondsRemaining={celebrationSecondsLeft}
+              totalSeconds={CELEBRATION_DURATION_SECONDS}
+              onContinue={transitionCelebrationToVictory}
+            />
+          )}
+
+        {screen === 'playing' && paused && (
+          <PauseMenu
+            isSolo={isSolo}
+            onResume={handleResume}
+            onRestartSolo={isSolo ? handleRestartSolo : undefined}
+            onOpenSettings={() => setShowSettings(true)}
+            onLeaveMatch={() => void handleLeaveToLobby()}
+          />
+        )}
+
+        {screen === 'victory' && victoryInfo && (
+          <VictoryScreen
+            maze={victorySummary}
+            isSolo={victoryInfo.isSolo}
+            elapsedMs={victoryInfo.elapsedMs}
+            winnerName={victoryInfo.winnerName}
+            players={match?.players ?? []}
+            royale={Boolean(match?.rules.royale)}
+            isNewBest={victoryInfo.isNewBest}
+            previousBestMs={victoryInfo.previousBestMs}
+            medal={victoryInfo.medal}
+            splits={victoryInfo.splits}
+            recap={victoryInfo.recap}
+            firstWin={victoryInfo.firstWin}
+            actionError={victoryActionError}
+            onCapturePhoto={() => engineRef.current?.capturePhoto() ?? null}
+            isNewGhostPb={victoryInfo.isNewGhostPb}
+            rivalStandings={victoryInfo.rivalStandings}
+            campaignStats={campaignStats}
+            roomCode={match?.roomCode}
+            unlockedNextMazeName={victoryInfo.unlockedNextMazeName}
+            hasNextLevel={Boolean(nextVictoryMaze)}
+            nextMazeName={nextVictoryMaze?.name}
+            onNextLevel={
+              nextVictoryMaze
+                ? () => {
+                    // The victory screen is still mounted, so skip the lobby briefing.
+                    handleStartSoloRun(nextVictoryMaze, { skipBriefing: true });
+                  }
+                : undefined
+            }
+            onPlayAgain={() => {
+              if (victoryInfo.isSolo) {
+                // The victory screen is still mounted, so a lobby briefing would
+                // never render: restart straight into the run.
+                handleStartSoloRun(victoryInfo.maze, { skipBriefing: true });
+              } else {
+                webrtcRef.current?.cleanupAll();
+                void networkRef.current?.leaveMatch().then(() => {
+                  setMatch(null);
+                  setQueueMode('private');
+                  setScreen('lobby');
+                });
+              }
+            }}
+            onRematch={
+              !victoryInfo.isSolo &&
+              match?.status === 'completed' &&
+              match.hostId === localPlayerId
+                ? () => void handleRematch()
+                : undefined
+            }
+            onReturnToSquadRoom={
+              !victoryInfo.isSolo ? () => void handleReturnToSquadRoom() : undefined
+            }
+            onReturnToLobby={() => void handleLeaveToLobby()}
+          />
+        )}
+
+        {featureTip && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={featureTip.title}
+            className="absolute inset-0 z-[85] flex items-center justify-center bg-[#07090d]/80 p-4"
+          >
+            <div className="w-full max-w-sm rounded-2xl border border-[#d4a037]/40 bg-[#12151c] p-5 shadow-2xl">
+              <h2 className="font-display text-lg font-bold text-[#f4c55b]">{featureTip.title}</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[#d2cec5]">{featureTip.text}</p>
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setFeatureTip(null)}
+                  className="rounded-lg bg-[#d4a037] px-4 py-2 text-xs font-bold text-[#0e1014] hover:bg-[#e2b046]"
+                >
+                  Got it
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {reportTarget && (
+          <PlayerReportModal
+            playerName={reportTarget.name}
+            roomCode={match?.roomCode}
+            onClose={() => setReportTarget(null)}
+          />
+        )}
+
+        {showIdentityModal && (
+          <PlayerIdentityModal
+            profile={profile}
+            campaign={campaign}
+            canCancel={true}
+            onSave={(name, colorIndex, characterId) => {
+              const res = updateProfileIdentity(profileRef.current, name, colorIndex, undefined, characterId);
+              if (res.ok) {
+                setProfile(res.profile);
+                handleUpdateSettings({ ...settingsRef.current, displayName: res.profile.displayName });
+                // Teammates read names from the server roster, so push the change
+                // while the room is still waiting. Mid-run renames wait for the next room.
+                if (matchRef.current?.status === 'waiting') {
+                  void networkRef.current?.updateIdentity(name, colorIndex, characterId).then((ack) => {
+                    if (!ack.ok) {
+                      setHudNotice(ack.error ?? 'Could not update your name in the squad room.');
+                    }
+                  });
+                }
+              }
+              setShowIdentityModal(false);
+              const next = pendingActionRef.current;
+              pendingActionRef.current = null;
+              next?.();
+            }}
+            onResetStats={() => {
+              const resetProf = resetProfileStats(profileRef.current);
+              const resetCamp = resetCampaignProgress();
+              // Ghost traces are a separate PB store: reset them too, or the
+              // old ghost keeps racing after "Reset Local Progress".
+              resetGhostTraces();
+              setGhostTargetMs(null);
+              setProfile(resetProf);
+              setCampaign(resetCamp);
+              if (!matchRef.current) {
+                setSelectedMazeId(MAZES[0].id);
+              }
+            }}
+            onCancel={() => {
+              pendingActionRef.current = null;
+              setShowIdentityModal(false);
+            }}
+          />
+        )}
+
+        {showSettings && (
+          <SettingsScreen
+            settings={settings}
+            onUpdate={handleUpdateSettings}
+            onTestMasterVolume={() => audioRef.current?.playMasterTestChime()}
+            onOpenHudEditor={() => {
+              audioRef.current?.playUIClick();
+              setShowSettings(false);
+              setShowHudEditor(true);
+            }}
+            onClose={() => setShowSettings(false)}
+            backupProfile={profile}
+            backupCampaign={campaign}
+            onRestoreBackup={(restored) => {
+              // Persist first, then mirror into React state and the 3D engine.
+              saveProfile(restored.profile);
+              saveCampaignProgress(restored.campaign);
+              setProfile(restored.profile);
+              setCampaign(restored.campaign);
+              // A restored profile replaces the personal bests, so the old
+              // ghost trace must not keep racing against the new progress.
+              resetGhostTraces();
+              setGhostTargetMs(null);
+              handleUpdateSettings(restored.settings);
+              setSelectedMazeId((prev) =>
+                MAZES.find((m) => m.order === restored.campaign.currentLevelOrder)?.id ?? prev,
+              );
+            }}
+          />
+        )}
+
+        {showHudEditor && (
+          <HudLayoutEditor
+            initialLayout={settings.hudLayout}
+            onSave={(nextLayout) => {
+              audioRef.current?.playUIClick();
+              handleUpdateSettings({ ...settingsRef.current, hudLayout: nextLayout });
+              setShowHudEditor(false);
+              setShowSettings(true);
+            }}
+            onCancel={() => {
+              audioRef.current?.playUIClick();
+              setShowHudEditor(false);
+              setShowSettings(true);
+            }}
+          />
+        )}
+
+        {(connectionError || webglLost) && (
+          <ConnectionErrorScreen
+            title={webglLost ? 'Graphics Context Interrupted' : connectionError!.title}
+            message={
+              webglLost
+                ? 'The browser temporarily suspended the WebGL2 3D context. Reload or return to the lobby to restore rendering.'
+                : connectionError!.message
+            }
+            onRetry={() => {
+              if (webglLost) {
+                window.location.reload();
+                return;
+              }
+              setConnectionError(null);
+              networkRef.current?.connect(callbacksRef.current());
+            }}
+            onReturnHome={() => void handleLeaveToLobby()}
+          />
+        )}
+
+        {briefing && (briefing.mode === 'solo' ? screen === 'lobby' : screen === 'playing') && (
+          <MazeBriefingModal
+            mode={briefing.mode}
+            briefing={buildMazeBriefing(briefing.maze, {
+              mode: briefing.mode,
+              rules: {
+                ghost: briefing.rules.ghostEnabled,
+                marble: briefing.rules.relicHunt && (briefing.maze.relics?.length ?? 0) > 0,
+                royale: briefing.rules.royale,
+              },
+              hasBestRun: Boolean(loadGhostTrace(briefing.maze.id, briefing.rules.relicHunt)),
+            })}
+            autoCloseMs={briefing.mode === 'squad' ? 12000 : undefined}
+            onStart={() => {
+              if (briefing.mode === 'solo') beginSoloRun(briefing.maze, briefing.rules);
+              else {
+                setBriefing(null);
+                engineRef.current?.requestPointerLock();
+              }
+            }}
+            onCancel={briefing.mode === 'solo' ? () => setBriefing(null) : undefined}
+          />
+        )}
+
+        {showRotateOverlay && (
+          <RotateLandscapeOverlay
+            isPlaying={screen === 'playing'}
+            fullscreenSupported={landscape.fullscreenSupported}
+            onLockLandscape={() => void enterLandscapeFullscreen()}
+          />
+        )}
+        </Suspense>
+      </div>
+    </div>
+  );
+}
