@@ -209,7 +209,7 @@ hardening. Details and accepted risks are in `SECURITY.md`.
 | Check | Method | Result |
 | --- | --- | --- |
 | App + Worker typecheck | `npm run lint` | Pass |
-| Unit/integration suite | `npm test` | 44 passed, 0 failed (5 new security tests) |
+| Unit/integration suite | `npm test` | 45 passed, 0 failed (5 new security tests + metadata sync) |
 | Production build | `npm run build` | Pass (chunk-size warning only) |
 | CSP + analytics | `npm run smoke:csp` against `server.ts --prod` | Pass (header present, lobby, WebGL, WebSocket, no violations) |
 | `/favicon.ico` + `/robots.txt` | `server.ts --prod` request | 204 and `text/plain` allow-all |

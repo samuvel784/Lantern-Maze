@@ -13,6 +13,8 @@ The game itself needs no keys or accounts. Only these are yours to fill in.
 
 ## 2. (Optional) Site name  ->  `wrangler.toml`
 Line: `name = "play"`. The name becomes the first part of your address. Change it before the first deploy if you want another.
+If your final address is not `https://play.lantern-maze.workers.dev`, update `WEBSITE_URL` in
+`src/legal/legalContent.ts` and the canonical / `og:url` / `og:image` / JSON-LD URLs in `index.html`.
 
 ## 3. Cloudflare Web Analytics (already on)
 

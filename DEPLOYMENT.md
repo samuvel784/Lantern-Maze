@@ -26,7 +26,7 @@ To update the game later, run `npm run deploy` again.
 ## Local development
 ```bash
 npm run dev          # game + local multiplayer on http://localhost:3000
-npm test             # 44 tests including a live 4-player match, a 7-player Royale room, leave-game handling and abuse limits
+npm test             # 45 tests including a live 4-player match, a 7-player Royale room, leave-game handling and abuse limits
 npm run lint         # type check app and Worker
 npm run cf:dev       # optional: run the real Cloudflare Worker locally on :8787
 npm run test:worker  # optional: end-to-end test against the local Worker

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { MiniIO } from '../server/runtime/MiniIO.ts';
 import { attachNodeWebSocketServer } from '../server/runtime/nodeWsAdapter.ts';
 import { GameSocket } from '../src/multiplayer/GameSocket.ts';
@@ -52,8 +53,16 @@ import {
 import { getSpawnWorldPosition } from '../shared/spawns.ts';
 import { CHARACTER_IDS, isEmoteKind, sanitizeCharacterId } from '../shared/characters.ts';
 import { hasAcceptedCurrentTerms, recordTermsAcceptance } from '../src/storage/TermsStorage.ts';
-import { CONTACT_URL, DEVELOPER_NAME, LEGAL_DOCS, TERMS_VERSION } from '../src/legal/legalContent.ts';
-import { OPEN_SOURCE_NOTICES } from '../src/legal/openSourceNotices.ts';
+import {
+  CONTACT_URL,
+  DEVELOPER_NAME,
+  GAME_VERSION,
+  LEGAL_DOCS,
+  RELEASE_DATE_ISO,
+  SHORT_DESCRIPTION,
+  TERMS_VERSION,
+  WEBSITE_URL,
+} from '../src/legal/legalContent.ts';import { OPEN_SOURCE_NOTICES } from '../src/legal/openSourceNotices.ts';
 import { worldToGrid } from '../shared/collision.ts';
 import { ROYALE_FINISH_WINDOW_MS, ROYALE_MAX_PLAYERS } from '../shared/mazeMechanics.ts';
 import { registerSocketHandlers } from '../server/networking/socketHandlers.ts';
@@ -2562,6 +2571,25 @@ async function run(): Promise<void> {
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     const code = `LMG1.GZ${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
     assert.equal(await decodeGhostChallenge(code), null);
+  });
+
+  await test('Game metadata matches package.json and the static HTML shell', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { version: string };
+    assert.equal(GAME_VERSION, pkg.version, 'version must match package.json');
+    assert.match(RELEASE_DATE_ISO, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(SHORT_DESCRIPTION.length <= 80, 'Play Store short description fits 80 chars');
+    assert.ok(SHORT_DESCRIPTION.length > 20);
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    assert.ok(html.includes(`"version": "${GAME_VERSION}"`), 'JSON-LD version matches');
+    assert.ok(html.includes(`"datePublished": "${RELEASE_DATE_ISO}"`), 'JSON-LD date matches');
+    assert.ok(html.includes(WEBSITE_URL), 'canonical/og URL matches');
+    assert.ok(html.includes('/og-image.png'), 'social image is referenced');
+    assert.ok(
+      readFileSync(new URL('../public/og-image.png', import.meta.url)).length > 20_000,
+      'social image exists',
+    );
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

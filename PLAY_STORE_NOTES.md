@@ -2,6 +2,53 @@
 
 Prepared for the owner (Samuvel K). Nothing here is deployed automatically.
 
+## Store listing copy (ready to paste)
+
+| Field | Value |
+| --- | --- |
+| App name | **Lantern Maze** (11 / 30 characters) |
+| Version | **1.0.0** |
+| Release date | **December 15, 2026** |
+| Category | **Games → Adventure** (secondary: Puzzle) |
+| Tags | maze, escape room, 3D, first-person, co-op, multiplayer, puzzle, free |
+| Price | Free — no ads, no in-app purchases |
+| Website | `https://play.lantern-maze.workers.dev` |
+| Privacy policy | `https://play.lantern-maze.workers.dev/privacy` |
+| Terms | `https://play.lantern-maze.workers.dev/terms` |
+| Support contact | Contact page at `https://play.lantern-maze.workers.dev` (owner: Samuvel K) |
+| Feature graphic | `public/og-image.png` (1200 × 630) |
+
+**Short description (63 / 80 characters):**
+> Explore 30 first-person 3D mazes solo or with a 4-player squad.
+
+**Full description:**
+> Lantern Maze is a free first-person 3D maze game. Light your lantern, learn the corridors and find the great castle gate — nobody tells you where the exit is.
+>
+> PLAY YOUR WAY
+> • 30 handcrafted campaign mazes across five chapters.
+> • Solo, Endless and Daily runs.
+> • Relic Hunt: find the hidden marble before you leave.
+> • Ghost races: race your own best run or a friend's shared ghost.
+> • Maze Royale: up to 7 runners, first to escape wins.
+>
+> SQUAD CO-OP
+> Create a private room, share the six-character code or invite link, and explore with up to four friends. Text chat, quick callouts, map pings and optional peer-to-peer voice keep the team together.
+>
+> FAIR AND FREE
+> No ads, no purchases, no accounts and no paywalls. Progress stays on your device. Online play is optional; solo modes work offline.
+>
+> Built for landscape phones, tablets and desktop. Respectful play is required — see the Safety Rules in Settings.
+
+**Screenshot checklist (upload at least 4 phone screenshots, 16:9 landscape):**
+1. Title/lobby with the 3D maze diorama.
+2. Campaign map selection showing the 30 levels.
+3. In-maze gameplay with lantern light and HUD.
+4. Squad room with room code and ready states.
+5. Victory/result screen with medal and time.
+6. Optional tablet screenshots and a short 30-second gameplay video.
+
+Version and dates are also defined in `src/legal/legalContent.ts`; keep that file in sync with the store listing.
+
 ## What the app collects and sends
 
 | Data | Where it goes | Why |

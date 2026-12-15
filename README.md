@@ -7,7 +7,7 @@ First-person 3D maze game (landscape only) built with React, Three.js and TypeSc
 ```bash
 npm install        # .npmrc already sets legacy-peer-deps
 npm run dev        # http://localhost:3000 (local WebSocket dev server)
-npm test           # 44 automated tests
+npm test           # 45 automated tests
 npm run lint       # TypeScript check
 npm run build      # production build into dist/
 npm run perf       # headless render benchmark (start `npm run dev` first)

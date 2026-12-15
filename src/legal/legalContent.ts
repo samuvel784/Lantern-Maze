@@ -1,6 +1,29 @@
 export const GAME_NAME = 'Lantern Maze';
 export const DEVELOPER_NAME = 'Samuvel K';
 export const CONTACT_URL = 'https://portfolio-beta-sam.vercel.app';
+export const WEBSITE_URL = 'https://play.lantern-maze.workers.dev';
+export const TAGLINE = 'Explore. Remember. Escape.';
+export const GAME_VERSION = '1.0.0';
+export const RELEASE_DATE_ISO = '2026-12-15';
+export const RELEASE_DATE = 'December 15, 2026';
+export const SHORT_DESCRIPTION =
+  'Explore 30 first-person 3D mazes solo or with a 4-player squad.';
+export const FULL_DESCRIPTION = `Lantern Maze is a free first-person 3D maze game. Light your lantern, learn the corridors and find the great castle gate — nobody tells you where the exit is.
+
+PLAY YOUR WAY
+• 30 handcrafted campaign mazes across five chapters.
+• Solo, Endless and Daily runs.
+• Relic Hunt: find the hidden marble before you leave.
+• Ghost races: race your own best run or a friend's shared ghost.
+• Maze Royale: up to 7 runners, first to escape wins.
+
+SQUAD CO-OP
+Create a private room, share the six-character code or invite link, and explore with up to four friends. Text chat, quick callouts, map pings and optional peer-to-peer voice keep the team together.
+
+FAIR AND FREE
+No ads, no purchases, no accounts and no paywalls. Progress stays on your device. Online play is optional; solo modes work offline.
+
+Built for landscape phones, tablets and desktop. Respectful play is required — see the Safety Rules in Settings.`;
 export const COPYRIGHT_YEAR = 2026;
 /** Bump this when the legal text changes in a way players must agree to again. */
 export const TERMS_VERSION = '2026-12-08';

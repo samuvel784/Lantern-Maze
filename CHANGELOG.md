@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **Game details & store listing**: public version and release date in Settings, Open Graph/Twitter metadata, a 1200×630 social share image, VideoGame JSON-LD, and ready-to-paste Play Store copy (title, short/full description, category, tags, screenshots) in `PLAY_STORE_NOTES.md`.
 - **Invite links & QR**: `?room=CODE` deep links open the prep sheet with the code filled in; the squad room has an Invite sheet with a client-side QR code, native share and copy.
 - **Shareable result card**: the victory screen can draw a PNG result card (maze, time, medal, squad, room) with Share, Download and Copy Challenge. Only post-finish result data is included.
 - **Rematch**: the host can send the whole squad straight into another run in the same room from the victory screen.
@@ -38,7 +39,7 @@
 - **Full audit pass**: fixed squad code length mismatch (the join box/`?room=` link accepted 4–8 characters while the server only issues 6-character codes), stale Ghost Challenge state after import/clear, stale PWA install copy/error state when the sheet is reopened, a Royale minimum that counted disconnected players, failed rematches leaving the room in `playing`, ping labels/positions and trail markers accepting out-of-range or unsanitized values, an oversized ghost file being read before validation, an oversized ghost-modal paste, unguarded `localStorage` reads/writes on the intro/onboarding path, and per-frame allocations in the solo plate/gate/ping loop.
 - **Reset Local Progress** now also clears stored PB ghost traces, so an old ghost cannot keep racing after a reset (test added).
 - Gamepad polling is throttled to 10 Hz instead of running every frame (mobile/desktop CPU saving).
-- README/DEPLOYMENT test counts refreshed to 44.
+- README/DEPLOYMENT test counts refreshed to 45.
 - **Copy Code** in the squad room now falls back to the legacy copy method on plain-http LAN origins, shows “Copied” on success and “Select code” on failure (the code is selectable for manual copying).
 - Removed dead pointer-lock state, unused loading-screen props, redundant bounding-sphere work and the removed `PCFSoftShadowMap` usage (three r187 deprecation).
 - PWA install dialog now traps focus, starts on the close button and restores focus when closed.

@@ -40,7 +40,9 @@ import {
   COPYRIGHT_YEAR,
   DEVELOPER_NAME,
   GAME_NAME,
+  GAME_VERSION,
   LEGAL_DOCS,
+  RELEASE_DATE,
   type LegalDocId,
 } from '../legal/legalContent.ts';
 import { LegalCenter, openContactPage } from './LegalCenter.tsx';
@@ -1037,7 +1039,10 @@ export function SettingsScreen({
               ))}
             </div>
             <p className="text-[11px] text-[#6b7280]">
-              {GAME_NAME} · Developed by {DEVELOPER_NAME} · © {COPYRIGHT_YEAR} {DEVELOPER_NAME}. All rights reserved.
+              {GAME_NAME} · Version {GAME_VERSION} · Released {RELEASE_DATE}
+            </p>
+            <p className="text-[11px] text-[#6b7280]">
+              Developed by {DEVELOPER_NAME} · © {COPYRIGHT_YEAR} {DEVELOPER_NAME}. All rights reserved.
             </p>
           </section>
 
