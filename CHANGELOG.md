@@ -29,12 +29,16 @@
 - ICE-restart retry for peer voice connections (free public STUN only).
 
 ### Fixed
+- **Security hardening**: per-IP connection/upgrade budgets and a global circuit breaker (Worker + Node adapter), lower per-socket frame cap (80/s) and frame size (32 KB), procedural-maze whitelist/cache/budgets and room caps, WebRTC offer/answer/ICE validation plus a voice-state rate limit, invisible/bidi character stripping for names/chat/pings, a 2 MB decompression cap for gzip ghost codes, and HSTS/COOP/CORP/X-Frame-Options headers.
+- **Cloudflare Web Analytics** embedded in `index.html`; the CSP now allows the Cloudflare analytics beacon.
+- `/favicon.ico` (204) and `/robots.txt` are answered by the Worker and the self-hosted server, so browsers/crawlers no longer fall through to the SPA shell.
+- **CI and repository security files** added: GitHub Actions CI (lint, tests, build, production audit), CodeQL, Dependabot and `SECURITY.md`.
 - **Content-Security-Policy added** to `public/_headers` (and mirrored by `server.ts --prod` for self-hosted builds), locking scripts to same-origin, blocking framing and objects, and allowing only self/data/blob sources where the game needs them. Verified against both the Node prod server and `wrangler dev --local` with `npm run smoke:csp`: lobby, WebGL canvas, same-origin WebSocket, and a 142-draw-call solo render pass all run with zero violations.
 - **Repeatable performance benchmark** (`npm run perf`, `scripts/perfBenchmark.mjs`): headless Chrome drives the real render loop across four viewports, three graphics tiers and CPU throttling, and reports FPS, p95 frame time, draw calls, triangles, pixel ratio, adaptive scale and heap. Results and the still-required physical-device checklist are in `PERFORMANCE.md`.
 - **Full audit pass**: fixed squad code length mismatch (the join box/`?room=` link accepted 4–8 characters while the server only issues 6-character codes), stale Ghost Challenge state after import/clear, stale PWA install copy/error state when the sheet is reopened, a Royale minimum that counted disconnected players, failed rematches leaving the room in `playing`, ping labels/positions and trail markers accepting out-of-range or unsanitized values, an oversized ghost file being read before validation, an oversized ghost-modal paste, unguarded `localStorage` reads/writes on the intro/onboarding path, and per-frame allocations in the solo plate/gate/ping loop.
 - **Reset Local Progress** now also clears stored PB ghost traces, so an old ghost cannot keep racing after a reset (test added).
 - Gamepad polling is throttled to 10 Hz instead of running every frame (mobile/desktop CPU saving).
-- README/DEPLOYMENT test counts refreshed to 39.
+- README/DEPLOYMENT test counts refreshed to 44.
 - **Copy Code** in the squad room now falls back to the legacy copy method on plain-http LAN origins, shows “Copied” on success and “Select code” on failure (the code is selectable for manual copying).
 - Removed dead pointer-lock state, unused loading-screen props, redundant bounding-sphere work and the removed `PCFSoftShadowMap` usage (three r187 deprecation).
 - PWA install dialog now traps focus, starts on the close button and restores focus when closed.

@@ -14,12 +14,44 @@ export interface WireTransport {
   close(code?: number, reason?: string): void;
 }
 
-const MAX_FRAMES_PER_SECOND = 240;
+const MAX_FRAMES_PER_SECOND = 80;
 const MAX_IDLE_MS = 35_000;
 const SWEEP_EVERY_MS = 15_000;
+/** Circuit breaker: beyond this the Durable Object sheds abusive sockets instead of melting down. */
+const GLOBAL_MAX_FRAMES_PER_SECOND = 6000;
+const GLOBAL_MAX_BYTES_PER_SECOND = 4 * 1024 * 1024;
+const UPGRADE_WINDOW_MS = 60_000;
+
+export interface SocketMeta {
+  /** Best-effort client IP (Cloudflare header or Node remote address). Used only for abuse limits. */
+  ip?: string;
+}
+
+export interface UpgradeLimits {
+  maxPerIp?: number;
+  maxUpgradesPerMinute?: number;
+}
+
+export interface TrafficStats {
+  connections: number;
+  uniqueIps: number;
+  framesThisSecond: number;
+  bytesThisSecond: number;
+  floodCloses: number;
+  circuitBreakerTrips: number;
+}
+
+/** Normalises IPv4-mapped IPv6 addresses so one client cannot count as two. */
+export function normalizeClientIp(value: string | null | undefined): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (trimmed.startsWith('::ffff:')) return trimmed.slice(7);
+  return trimmed.slice(0, 64);
+}
 
 export class MiniSocket<C extends { [K in keyof C]: AnyFn }, S extends { [K in keyof S]: AnyFn }> {
   readonly id: string;
+  readonly ip: string;
   lastSeenAt = Date.now();
   closed = false;
   private readonly handlers = new Map<string, AnyFn[]>();
@@ -31,8 +63,10 @@ export class MiniSocket<C extends { [K in keyof C]: AnyFn }, S extends { [K in k
     private readonly io: MiniIO<C, S>,
     id: string,
     private readonly transport: WireTransport,
+    ip = '',
   ) {
     this.id = id;
+    this.ip = ip;
   }
 
   on<K extends keyof C & string>(event: K, handler: C[K]): this;
@@ -94,6 +128,11 @@ export class MiniSocket<C extends { [K in keyof C]: AnyFn }, S extends { [K in k
   receive(raw: string): void {
     const now = Date.now();
     this.lastSeenAt = now;
+    const size = typeof raw === 'string' ? raw.length : 0;
+    if (!this.io.noteTraffic(size, now)) {
+      this.io.closeSocket(this, 'traffic limit', true, 4009);
+      return;
+    }
     if (now - this.frameWindowStart >= 1000) {
       this.frameWindowStart = now;
       this.frameCount = 0;
@@ -161,6 +200,13 @@ export class MiniIO<C extends { [K in keyof C]: AnyFn }, S extends { [K in keyof
   private lastSweepAt = Date.now();
   private lastTickAt = 0;
   private tickHandler: (() => void) | null = null;
+  private readonly ipConnections = new Map<string, number>();
+  private readonly upgradeAttempts = new Map<string, { windowStart: number; count: number }>();
+  private trafficWindowStart = Date.now();
+  private trafficFrames = 0;
+  private trafficBytes = 0;
+  private floodCloses = 0;
+  private circuitBreakerTrips = 0;
 
   /** Runs at most once per second, piggy-backed on incoming traffic (no timers, so it works while a Durable Object is busy). */
   setTickHandler(handler: () => void): void {
@@ -172,16 +218,79 @@ export class MiniIO<C extends { [K in keyof C]: AnyFn }, S extends { [K in keyof
     return this;
   }
 
-  /** Register a freshly accepted connection. Call `receive`/`detach` from the runtime's WebSocket events. */
-  attach(transport: WireTransport): MiniSocket<C, S> {
+  /** Register a freshly accepted connection. Returns null when the per-IP upgrade budget is spent. */
+  attach(
+    transport: WireTransport,
+    meta: SocketMeta = {},
+    limits: UpgradeLimits = {},
+  ): MiniSocket<C, S> | null {
+    const ip = normalizeClientIp(meta.ip);
+    if (ip && !this.allowUpgrade(ip, limits)) return null;
     const id = crypto.randomUUID();
-    const socket = new MiniSocket<C, S>(this, id, transport);
+    const socket = new MiniSocket<C, S>(this, id, transport, ip);
     this.sockets.sockets.set(id, socket);
+    if (ip) this.ipConnections.set(ip, (this.ipConnections.get(ip) ?? 0) + 1);
     // Like Socket.IO: every socket is in a private room named after its id, so io.to(socketId) targets one client.
     this.addToRoom(id, id);
     for (const h of this.connectionHandlers) h(socket);
     socket.sendRaw(JSON.stringify({ e: WIRE_HELLO, a: [id] }));
     return socket;
+  }
+
+  /** @internal Checks the per-IP concurrent connection cap and upgrade rate. */
+  private allowUpgrade(ip: string, limits: UpgradeLimits): boolean {
+    const maxPerIp = limits.maxPerIp ?? 0;
+    if (maxPerIp > 0 && (this.ipConnections.get(ip) ?? 0) >= maxPerIp) return false;
+
+    const maxPerMinute = limits.maxUpgradesPerMinute ?? 0;
+    if (maxPerMinute <= 0) return true;
+    const now = Date.now();
+    if (this.upgradeAttempts.size > 5_000) {
+      for (const [key, value] of this.upgradeAttempts) {
+        if (now - value.windowStart >= UPGRADE_WINDOW_MS) this.upgradeAttempts.delete(key);
+      }
+    }
+    let entry = this.upgradeAttempts.get(ip);
+    if (!entry || now - entry.windowStart >= UPGRADE_WINDOW_MS) {
+      entry = { windowStart: now, count: 0 };
+      this.upgradeAttempts.set(ip, entry);
+    }
+    entry.count += 1;
+    return entry.count <= maxPerMinute;
+  }
+
+  /** @internal Global traffic accounting and circuit breaker. Returns false when the socket should be dropped. */
+  noteTraffic(bytes: number, now = Date.now()): boolean {
+    if (now - this.trafficWindowStart >= 1000) {
+      this.trafficWindowStart = now;
+      this.trafficFrames = 0;
+      this.trafficBytes = 0;
+    }
+    this.trafficFrames += 1;
+    this.trafficBytes += bytes;
+    if (
+      this.trafficFrames > GLOBAL_MAX_FRAMES_PER_SECOND ||
+      this.trafficBytes > GLOBAL_MAX_BYTES_PER_SECOND
+    ) {
+      this.circuitBreakerTrips += 1;
+      return false;
+    }
+    return true;
+  }
+
+  connectionCountForIp(ip: string): number {
+    return this.ipConnections.get(normalizeClientIp(ip)) ?? 0;
+  }
+
+  getStats(): TrafficStats {
+    return {
+      connections: this.sockets.sockets.size,
+      uniqueIps: this.ipConnections.size,
+      framesThisSecond: this.trafficFrames,
+      bytesThisSecond: this.trafficBytes,
+      floodCloses: this.floodCloses,
+      circuitBreakerTrips: this.circuitBreakerTrips,
+    };
   }
 
   handleMessage(socket: MiniSocket<C, S>, raw: string): void {
@@ -253,6 +362,12 @@ export class MiniIO<C extends { [K in keyof C]: AnyFn }, S extends { [K in keyof
   closeSocket(socket: MiniSocket<C, S>, reason: string, closeTransport: boolean, code?: number): void {
     if (socket.closed) return;
     socket.closed = true;
+    if (reason === 'flood') this.floodCloses += 1;
+    if (socket.ip) {
+      const left = (this.ipConnections.get(socket.ip) ?? 1) - 1;
+      if (left > 0) this.ipConnections.set(socket.ip, left);
+      else this.ipConnections.delete(socket.ip);
+    }
     this.sockets.sockets.delete(socket.id);
     socket.runDisconnectHandlers(reason);
     for (const [room, set] of this.rooms) {

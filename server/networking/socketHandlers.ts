@@ -1,7 +1,11 @@
 import type { MiniIO, MiniSocket } from '../runtime/MiniIO.ts';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types.ts';
 import { MatchManager } from '../matches/MatchManager.ts';
-import { SlidingWindowRateLimiter } from '../validation/inputValidation.ts';
+import {
+  SlidingWindowRateLimiter,
+  sanitizeIceCandidate,
+  sanitizeSessionDescription,
+} from '../validation/inputValidation.ts';
 import { isEmoteKind } from '../../shared/characters.ts';
 
 type TypedIO = MiniIO<ClientToServerEvents, ServerToClientEvents>;
@@ -14,6 +18,49 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
   const lobbyLimiter = new SlidingWindowRateLimiter(16, 10000);
   const moveLimiter = new SlidingWindowRateLimiter(60, 1000);
   const signalLimiter = new SlidingWindowRateLimiter(80, 5000);
+  const voiceLimiter = new SlidingWindowRateLimiter(4, 1000);
+
+  // Per-IP join guessing guard: failures are counted per address, not per socket,
+  // so reconnecting cannot reset the budget.
+  const JOIN_FAILURE_WINDOW_MS = 60_000;
+  const MAX_JOIN_FAILURES = 10;
+  const JOIN_LOCKOUT_MS = 5 * 60_000;
+  const joinFailures = new Map<
+    string,
+    { windowStart: number; count: number; blockedUntil: number }
+  >();
+
+  function joinLockActive(ip: string, now: number): boolean {
+    if (!ip) return false;
+    const entry = joinFailures.get(ip);
+    return Boolean(entry && entry.blockedUntil > now);
+  }
+
+  function noteJoinFailure(ip: string, now: number): void {
+    if (!ip) return;
+    if (joinFailures.size > 5_000) {
+      for (const [key, entry] of joinFailures) {
+        if (entry.blockedUntil <= now && now - entry.windowStart >= JOIN_FAILURE_WINDOW_MS) {
+          joinFailures.delete(key);
+        }
+      }
+    }
+    let entry = joinFailures.get(ip);
+    if (!entry || now - entry.windowStart >= JOIN_FAILURE_WINDOW_MS) {
+      entry = { windowStart: now, count: 0, blockedUntil: 0 };
+      joinFailures.set(ip, entry);
+    }
+    entry.count += 1;
+    if (entry.count >= MAX_JOIN_FAILURES) {
+      entry.blockedUntil = now + JOIN_LOCKOUT_MS;
+      entry.count = 0;
+      entry.windowStart = now;
+    }
+  }
+
+  function clearJoinFailures(ip: string): void {
+    if (ip) joinFailures.delete(ip);
+  }
 
   function leaveCurrentRoom(socket: TypedSocket): void {
     const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
@@ -73,6 +120,14 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         ack?.({ ok: false, error: 'Invalid join request.', code: 'BAD_PAYLOAD' });
         return;
       }
+      if (joinLockActive(socket.ip, Date.now())) {
+        ack?.({
+          ok: false,
+          error: 'Too many failed room codes. Please wait a few minutes and try again.',
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
 
       const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
       const res = matchManager.joinPrivateMatch(
@@ -82,6 +137,11 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         payload.colorIndex,
         payload.characterId,
       );
+      if (res.ok) {
+        clearJoinFailures(socket.ip);
+      } else if (res.code === 'ROOM_NOT_FOUND' || res.code === 'INVALID_CODE') {
+        noteJoinFailure(socket.ip, Date.now());
+      }
       if (res.ok && res.data) {
         if (prevMatchId && prevMatchId !== res.data.matchId) {
           socket.leave(prevMatchId);
@@ -346,38 +406,45 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
 
     socket.on('webrtc:offer', (payload) => {
       if (!signalLimiter.allow(socket.id)) return;
-      if (!payload || typeof payload.targetId !== 'string' || !payload.sdp) return;
+      if (!payload || typeof payload.targetId !== 'string') return;
+      const sdp = sanitizeSessionDescription(payload.sdp);
+      if (!sdp) return;
       const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
       if (!matchId) return;
       io.to(payload.targetId).emit('webrtc:offer', {
         fromId: socket.id,
-        sdp: payload.sdp,
+        sdp,
       });
     });
 
     socket.on('webrtc:answer', (payload) => {
       if (!signalLimiter.allow(socket.id)) return;
-      if (!payload || typeof payload.targetId !== 'string' || !payload.sdp) return;
+      if (!payload || typeof payload.targetId !== 'string') return;
+      const sdp = sanitizeSessionDescription(payload.sdp);
+      if (!sdp) return;
       const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
       if (!matchId) return;
       io.to(payload.targetId).emit('webrtc:answer', {
         fromId: socket.id,
-        sdp: payload.sdp,
+        sdp,
       });
     });
 
     socket.on('webrtc:ice', (payload) => {
       if (!signalLimiter.allow(socket.id)) return;
-      if (!payload || typeof payload.targetId !== 'string' || !payload.candidate) return;
+      if (!payload || typeof payload.targetId !== 'string') return;
+      const candidate = sanitizeIceCandidate(payload.candidate);
+      if (!candidate) return;
       const matchId = matchManager.canRelayWebRTC(socket.id, payload.targetId);
       if (!matchId) return;
       io.to(payload.targetId).emit('webrtc:ice', {
         fromId: socket.id,
-        candidate: payload.candidate,
+        candidate,
       });
     });
 
     socket.on('webrtc:voiceState', (payload) => {
+      if (!voiceLimiter.allow(socket.id)) return;
       const matchId = matchManager.getMatchIdForPlayer(socket.id);
       if (!matchId) return;
       socket.to(matchId).emit('webrtc:peerVoiceState', {
@@ -396,6 +463,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
       moveLimiter.clear(socket.id);
       emoteLimiter.clear(socket.id);
       signalLimiter.clear(socket.id);
+      voiceLimiter.clear(socket.id);
     });
   });
 }

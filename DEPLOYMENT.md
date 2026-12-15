@@ -19,12 +19,14 @@ To update the game later, run `npm run deploy` again.
 - Game files: static file requests are free and unlimited (up to 20,000 files, 25 MiB each).
 - Multiplayer: 100,000 Worker/Durable Object requests per day; incoming game messages count 20 to 1, so about 2 million messages a day.
   Positions are sent 10 times per second. Hitting a limit makes new operations fail until 00:00 UTC (5:30 AM IST); you are not billed.
-- `MAX_CONNECTIONS` (default 200 in `wrangler.toml`) protects the quota.
+- `MAX_CONNECTIONS` (default 80 in `wrangler.toml`) caps total sockets. `MAX_CONNECTIONS_PER_IP`
+  (default 8) and `MAX_UPGRADES_PER_MINUTE` (default 30) stop one address exhausting the relay, and a
+  global circuit breaker sheds floods before the quota is burned.
 
 ## Local development
 ```bash
 npm run dev          # game + local multiplayer on http://localhost:3000
-npm test             # 39 tests including a live 4-player match, a 7-player Royale room and leave-game handling
+npm test             # 44 tests including a live 4-player match, a 7-player Royale room, leave-game handling and abuse limits
 npm run lint         # type check app and Worker
 npm run cf:dev       # optional: run the real Cloudflare Worker locally on :8787
 npm run test:worker  # optional: end-to-end test against the local Worker
@@ -33,7 +35,22 @@ npm run smoke:csp    # optional: verify CSP headers, WebGL canvas and WebSocket 
 ```
 
 ## Security headers
-Cloudflare Pages/Workers serves `public/_headers` with `dist/`, which sets `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and a `Content-Security-Policy`. The CSP allows only same-origin scripts, same-origin WebSocket connections, and self/data/blob images and media; styles allow inline because React positions HUD elements with style attributes. If you self-host with `server.ts --prod`, the same headers are applied there. After a deploy, confirm with `npm run smoke:csp` (or `curl -I https://your-domain/` and look for `content-security-policy`). Performance numbers and the physical-device checklist are in `PERFORMANCE.md`.
+Cloudflare Pages/Workers serves `public/_headers` with `dist/`, which sets `X-Content-Type-Options`,
+`Referrer-Policy`, HSTS, COOP/CORP, `X-Frame-Options`, `Permissions-Policy` and a
+`Content-Security-Policy`. The CSP allows same-origin scripts plus the Cloudflare Web Analytics
+beacon, same-origin WebSocket connections, and self/data/blob images and media; styles allow inline
+because React positions HUD elements with style attributes. If you self-host with `server.ts --prod`,
+the same headers are applied there. After a deploy, confirm with `npm run smoke:csp` (or `curl -I
+https://your-domain/` and look for `content-security-policy`). `/favicon.ico` and `/robots.txt` are
+answered directly by the Worker so browsers and crawlers never fall through to the SPA shell.
+Performance numbers and the physical-device checklist are in `PERFORMANCE.md`, and the threat model
+is in `SECURITY.md`.
+
+## CI and repository security
+`.github/workflows/ci.yml` runs type-check, tests, build and a production-dependency audit on every
+push. `.github/workflows/codeql.yml` and `.github/dependabot.yml` are ready too. In GitHub, enable
+Dependabot alerts/security updates, secret scanning with push protection, CodeQL and branch
+protection on `main` (these toggles live in repository settings, not in code).
 
 ## Voice chat (free)
 Voice is peer-to-peer using free STUN servers (Cloudflare and Google). On very strict networks a voice link may fail;

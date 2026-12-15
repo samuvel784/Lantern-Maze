@@ -2,25 +2,13 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({mode}) => {
-  // Optional free Cloudflare Web Analytics: set VITE_CF_ANALYTICS_TOKEN at build time to enable the beacon.
-  const analyticsToken = (loadEnv(mode, process.cwd(), '').VITE_CF_ANALYTICS_TOKEN ?? '')
-    .trim()
-    .replace(/[^A-Za-z0-9]/g, '');
+export default defineConfig(() => {
   return {
     plugins: [
       react(),
-      {
-        name: 'cloudflare-web-analytics',
-        transformIndexHtml(html: string) {
-          if (!analyticsToken) return html;
-          const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${analyticsToken}"}'></script>`;
-          return html.replace('</body>', `${beacon}\n  </body>`);
-        },
-      },
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',

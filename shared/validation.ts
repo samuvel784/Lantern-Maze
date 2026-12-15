@@ -1,5 +1,15 @@
 import { maskProfanity } from './profanity.ts';
 
+/**
+ * Removes invisible text controls that let a modified client spoof names or
+ * reverse text (bidi overrides, zero-width characters, BOM, soft hyphen).
+ */
+export function stripInvisibleText(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+    .replace(/[\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g, '');
+}
+
 export function sanitizeDisplayName(raw: unknown): {
   valid: boolean;
   value: string;
@@ -8,10 +18,11 @@ export function sanitizeDisplayName(raw: unknown): {
   if (typeof raw !== 'string') {
     return { valid: false, value: '', error: 'Display name must be text.' };
   }
-  // Strip control characters and angle brackets
+  // Strip control characters, invisible formatting and angle brackets
   const cleaned = maskProfanity(
-    raw
-      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    stripInvisibleText(raw)
+      .replace(/[<>]/g, '')
+      .normalize('NFKC')
       .replace(/\s+/g, ' ')
       .trim(),
   );
@@ -51,9 +62,9 @@ export function sanitizeChatMessage(raw: unknown): {
     return { valid: false, value: '', error: 'Message must be text.' };
   }
   const cleaned = maskProfanity(
-    raw
-      .replace(/[\u0000-\u001F\u007F]/g, '')
+    stripInvisibleText(raw)
       .replace(/[<>]/g, '')
+      .normalize('NFKC')
       .trim(),
   );
 
@@ -93,8 +104,9 @@ export function sanitizeRoomCode(raw: unknown): {
 export function sanitizePingLabel(raw: unknown, fallback = 'Look Here'): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = maskProfanity(
-    raw
-      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    stripInvisibleText(raw)
+      .replace(/[<>]/g, '')
+      .normalize('NFKC')
       .replace(/\s+/g, ' ')
       .trim(),
   ).slice(0, 28);

@@ -31,12 +31,24 @@ async function startServer() {
   registerSocketHandlers(io, matchManager);
   attachNodeWebSocketServer(io, server, '/ws');
 
+  app.get('/favicon.ico', (_req, res) => {
+    res.status(204).set('Cache-Control', 'public, max-age=86400').end();
+  });
+
+  app.get('/robots.txt', (_req, res) => {
+    res
+      .type('text/plain')
+      .set('Cache-Control', 'public, max-age=86400')
+      .send('User-agent: *\nAllow: /\n');
+  });
+
   app.get(['/health', '/api/health'], (_req, res) => {
     res.json({
       status: 'ok',
       activeMatches: matchManager.getActiveMatchCount(),
       connections: io.connectionCount,
       mazeCount: MAZES.length,
+      traffic: io.getStats(),
     });
   });
 
@@ -63,13 +75,21 @@ async function startServer() {
     app.use((_req, res, next) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-      res.setHeader('Permissions-Policy', 'microphone=(self), fullscreen=(self)');
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Permissions-Policy',
+        'microphone=(self), fullscreen=(self), camera=(), geolocation=(), payment=(), usb=()',
+      );
       res.setHeader(
         'Content-Security-Policy',
         "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; " +
-          "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-          "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; " +
-          "connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'",
+          "form-action 'self'; script-src 'self' https://static.cloudflareinsights.com; " +
+          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+          "media-src 'self' blob:; connect-src 'self' https://cloudflareinsights.com; " +
+          "worker-src 'self' blob:; manifest-src 'self'",
       );
       next();
     });

@@ -17,7 +17,7 @@ Prepared for the owner (Samuvel K). Nothing here is deployed automatically.
 
 - No accounts, email, phone, location, contacts, payment data or advertising ID.
 - No ads and no in-app purchases.
-- Cloudflare Web Analytics is **off** unless the owner sets `VITE_CF_ANALYTICS_TOKEN` at build time.
+- Cloudflare Web Analytics is embedded in `index.html` (cookieless, aggregate page views only).
 - Matches live in memory only; nothing is written to a database.
 - Reports and local chat mutes are never uploaded.
 

@@ -28,13 +28,17 @@ import type {
   ChatMessage,
   MatchRoomSnapshot,
   MatchWorldState,
+  MaterialThemeId,
   MazeDefinition,
+  MazeDifficulty,
   MazeRuleConfig,
   PlayerState,
   ProceduralMazeParams,
+  ProceduralSizePreset,
   QuickCalloutEvent,
   TrailMarkerItem,
   Vec3,
+  WeatherType,
   WorldPingItem,
 } from '../../shared/types.ts';
 import {
@@ -45,6 +49,163 @@ import {
 } from '../validation/inputValidation.ts';
 
 export const MAX_PLAYERS_PER_MATCH = 4;
+
+/** Free-tier safety rails: keep one noisy client from exhausting the daily quota. */
+const MAX_ACTIVE_ROOMS = 100;
+const ROOM_CREATE_WINDOW_MS = 60_000;
+const MAX_ROOM_CREATES_PER_WINDOW = 30;
+const MAZE_GEN_WINDOW_MS = 1_000;
+const MAX_MAZE_GENERATIONS_PER_WINDOW = 8;
+const MAX_MAZE_GENERATIONS_PER_PLAYER = 3;
+const PROCEDURAL_CACHE_LIMIT = 12;
+const SEED_PATTERN = /^[A-Za-z0-9 _.-]{1,32}$/;
+const DATE_KEY_PATTERN = /^[A-Za-z0-9-]{1,16}$/;
+
+const VALID_SIZES = new Set<ProceduralSizePreset>(['compact', 'standard', 'grand']);
+const VALID_DIFFICULTIES = new Set<MazeDifficulty>(['Easy', 'Medium', 'Hard', 'Expert', 'Nightmare']);
+const VALID_THEMES = new Set<MaterialThemeId>([
+  'limestone',
+  'sandstone',
+  'basalt',
+  'obsidian',
+  'concrete',
+  'steel',
+  'rusted_steel',
+  'wood',
+  'tree_bark',
+  'hedge_foliage',
+  'ice',
+  'wet_stone',
+  'futuristic_metal',
+]);
+const VALID_WEATHERS = new Set<WeatherType>([
+  'clear',
+  'light_mist',
+  'heavy_fog',
+  'rain',
+  'snow',
+  'dust',
+  'ash',
+  'storm',
+]);
+
+/** Whitelists every procedural field so a modified client cannot request huge or malformed mazes. */
+export function sanitizeProceduralParams(raw: unknown): ProceduralMazeParams | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const input = raw as Partial<ProceduralMazeParams>;
+  const seed = typeof input.seed === 'string' ? input.seed.trim() : '';
+  if (!SEED_PATTERN.test(seed)) return null;
+  if (!VALID_SIZES.has(input.size as ProceduralSizePreset)) return null;
+  if (!VALID_DIFFICULTIES.has(input.difficulty as MazeDifficulty)) return null;
+  if (!VALID_THEMES.has(input.materialTheme as MaterialThemeId)) return null;
+  if (input.weather !== undefined && !VALID_WEATHERS.has(input.weather as WeatherType)) return null;
+  if (
+    input.dailyDateKey !== undefined &&
+    (typeof input.dailyDateKey !== 'string' || !DATE_KEY_PATTERN.test(input.dailyDateKey))
+  ) {
+    return null;
+  }
+  if (
+    input.weeklyWeekKey !== undefined &&
+    (typeof input.weeklyWeekKey !== 'string' || !DATE_KEY_PATTERN.test(input.weeklyWeekKey))
+  ) {
+    return null;
+  }
+  return {
+    seed,
+    size: input.size as ProceduralSizePreset,
+    difficulty: input.difficulty as MazeDifficulty,
+    materialTheme: input.materialTheme as MaterialThemeId,
+    ...(input.weather ? { weather: input.weather as WeatherType } : {}),
+    ...(input.isDaily === true ? { isDaily: true } : {}),
+    ...(input.isWeekly === true ? { isWeekly: true } : {}),
+    ...(typeof input.dailyDateKey === 'string' ? { dailyDateKey: input.dailyDateKey } : {}),
+    ...(typeof input.weeklyWeekKey === 'string' ? { weeklyWeekKey: input.weeklyWeekKey } : {}),
+  };
+}
+
+const proceduralCache = new Map<string, MazeDefinition>();
+let mazeGenerationWindowStart = 0;
+let mazeGenerationCount = 0;
+const playerGenerationWindow = new Map<string, { windowStart: number; count: number }>();
+
+function proceduralCacheKey(params: ProceduralMazeParams): string {
+  return [
+    params.seed,
+    params.size,
+    params.difficulty,
+    params.materialTheme,
+    params.weather ?? '',
+    params.isDaily ? 'daily' : '',
+    params.dailyDateKey ?? '',
+    params.isWeekly ? 'weekly' : '',
+    params.weeklyWeekKey ?? '',
+  ].join('|');
+}
+
+function withinGenerationBudget(playerId?: string): boolean {
+  const now = Date.now();
+  if (now - mazeGenerationWindowStart >= MAZE_GEN_WINDOW_MS) {
+    mazeGenerationWindowStart = now;
+    mazeGenerationCount = 0;
+  }
+  if (mazeGenerationCount >= MAX_MAZE_GENERATIONS_PER_WINDOW) return false;
+  if (playerGenerationWindow.size > 5_000) {
+    for (const [key, entry] of playerGenerationWindow) {
+      if (now - entry.windowStart >= MAZE_GEN_WINDOW_MS) playerGenerationWindow.delete(key);
+    }
+  }
+  if (playerId) {
+    const entry = playerGenerationWindow.get(playerId);
+    if (!entry || now - entry.windowStart >= MAZE_GEN_WINDOW_MS) {
+      playerGenerationWindow.set(playerId, { windowStart: now, count: 0 });
+    }
+    const current = playerGenerationWindow.get(playerId)!;
+    if (current.count >= MAX_MAZE_GENERATIONS_PER_PLAYER) return false;
+    current.count += 1;
+  }
+  mazeGenerationCount += 1;
+  return true;
+}
+
+function resolveMazeTarget(
+  mazeId: string,
+  proceduralParams?: ProceduralMazeParams,
+  playerId?: string,
+): MazeDefinition | null {
+  if (proceduralParams) {
+    const key = proceduralCacheKey(proceduralParams);
+    const cached = proceduralCache.get(key);
+    if (cached) return cached;
+    if (!withinGenerationBudget(playerId)) return null;
+    try {
+      const maze = generateProceduralMaze(proceduralParams);
+      proceduralCache.set(key, maze);
+      if (proceduralCache.size > PROCEDURAL_CACHE_LIMIT) {
+        const oldest = proceduralCache.keys().next().value;
+        if (oldest !== undefined) proceduralCache.delete(oldest);
+      }
+      return maze;
+    } catch {
+      return null;
+    }
+  }
+  return getMazeById(mazeId) ?? null;
+}
+
+let roomCreateWindowStart = 0;
+let roomCreateCount = 0;
+
+function withinRoomCreateBudget(): boolean {
+  const now = Date.now();
+  if (now - roomCreateWindowStart >= ROOM_CREATE_WINDOW_MS) {
+    roomCreateWindowStart = now;
+    roomCreateCount = 0;
+  }
+  if (roomCreateCount >= MAX_ROOM_CREATES_PER_WINDOW) return false;
+  roomCreateCount += 1;
+  return true;
+}
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -63,19 +224,6 @@ function sanitizeRules(
   };
 }
 
-function resolveMazeTarget(
-  mazeId: string,
-  proceduralParams?: ProceduralMazeParams,
-): MazeDefinition | null {
-  if (proceduralParams && typeof proceduralParams === 'object') {
-    try {
-      return generateProceduralMaze(proceduralParams);
-    } catch {
-      return null;
-    }
-  }
-  return getMazeById(mazeId) ?? null;
-}
 
 interface InternalPlayer extends PlayerState {
   lastMoveAt: number;
@@ -108,6 +256,8 @@ interface InternalMatch {
   /** Set once every connected player is inside: the start gate is shut and solid. */
   startGateSealed?: boolean;
   startGateClosedAt?: number;
+  /** Socket ids removed by the host; blocks an instant rejoin from the same session. */
+  bannedPlayerIds: Set<string>;
 }
 
 export class MatchManager {
@@ -269,7 +419,30 @@ export class MatchManager {
       return { ok: false, error: nameCheck.error, code: 'INVALID_NAME' };
     }
 
-    const maze = resolveMazeTarget(mazeId, proceduralParams);
+    const safeProcedural =
+      proceduralParams === undefined
+        ? undefined
+        : sanitizeProceduralParams(proceduralParams) ?? undefined;
+    if (proceduralParams !== undefined && !safeProcedural) {
+      return { ok: false, error: 'Selected maze settings are not valid.', code: 'INVALID_MAZE' };
+    }
+
+    if (this.matches.size >= MAX_ACTIVE_ROOMS) {
+      return {
+        ok: false,
+        error: 'The server is hosting too many rooms right now. Please try again shortly.',
+        code: 'SERVER_BUSY',
+      };
+    }
+    if (!withinRoomCreateBudget()) {
+      return {
+        ok: false,
+        error: 'Too many rooms are being created right now. Please try again shortly.',
+        code: 'RATE_LIMITED',
+      };
+    }
+
+    const maze = resolveMazeTarget(mazeId, safeProcedural, playerId);
     if (!maze) {
       return { ok: false, error: 'Selected maze does not exist.', code: 'INVALID_MAZE' };
     }
@@ -283,7 +456,7 @@ export class MatchManager {
       matchId,
       roomCode,
       maze,
-      proceduralParams: proceduralParams ? { ...proceduralParams } : undefined,
+      proceduralParams: safeProcedural ? { ...safeProcedural } : undefined,
       rules,
       worldState: createInitialWorldState(maze, rules),
       plateLatches: new Map(),
@@ -293,6 +466,7 @@ export class MatchManager {
       hostId: playerId,
       players: new Map(),
       createdAt: Date.now(),
+      bannedPlayerIds: new Set(),
     };
     const player = this.createPlayer(
       playerId,
@@ -342,6 +516,14 @@ export class MatchManager {
 
     if (match.status !== 'waiting') {
       return { ok: false, error: 'That match has already started.', code: 'MATCH_IN_PROGRESS' };
+    }
+
+    if (match.bannedPlayerIds.has(playerId)) {
+      return {
+        ok: false,
+        error: 'You were removed from this squad. Ask the host for a new room code.',
+        code: 'BANNED',
+      };
     }
 
     if (match.players.size >= this.capacityOf(match)) {
@@ -420,24 +602,30 @@ export class MatchManager {
 
     let mazeChanged = false;
     if (payload.proceduralParams !== undefined || payload.mazeId !== undefined) {
-      const nextProcedural =
-        payload.proceduralParams === null
-          ? undefined
-          : payload.proceduralParams ?? match.proceduralParams;
+      let nextProcedural: ProceduralMazeParams | undefined;
+      if (payload.proceduralParams === null) {
+        nextProcedural = undefined;
+      } else if (payload.proceduralParams !== undefined) {
+        const safe = sanitizeProceduralParams(payload.proceduralParams);
+        if (!safe) {
+          return { ok: false, error: 'Selected maze settings are not valid.', code: 'INVALID_MAZE' };
+        }
+        nextProcedural = safe;
+      } else {
+        nextProcedural = match.proceduralParams;
+      }
       const targetMazeId = payload.mazeId ?? match.maze.id;
-      const nextMaze =
-        payload.proceduralParams === null
-          ? getMazeById(targetMazeId) ?? null
-          : resolveMazeTarget(targetMazeId, nextProcedural);
+      const nextMaze = nextProcedural
+        ? resolveMazeTarget(targetMazeId, nextProcedural, playerId)
+        : getMazeById(targetMazeId) ?? null;
 
       if (!nextMaze) {
         return { ok: false, error: 'Selected maze does not exist.', code: 'INVALID_MAZE' };
       }
 
-      mazeChanged = nextMaze.id !== match.maze.id || Boolean(payload.proceduralParams);
+      mazeChanged = nextMaze.id !== match.maze.id || payload.proceduralParams !== undefined;
       match.maze = nextMaze;
-      match.proceduralParams =
-        payload.proceduralParams === null ? undefined : nextProcedural ? { ...nextProcedural } : undefined;
+      match.proceduralParams = nextProcedural ? { ...nextProcedural } : undefined;
     }
 
     const prevRelicHunt = match.rules.relicHunt;
@@ -695,6 +883,7 @@ export class MatchManager {
       return { ok: false, error: 'Player is not in this squad.', code: 'PLAYER_NOT_FOUND' };
     }
 
+    match.bannedPlayerIds.add(targetPlayerId);
     match.players.delete(targetPlayerId);
     this.playerToMatch.delete(targetPlayerId);
 

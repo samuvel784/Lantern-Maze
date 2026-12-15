@@ -7,7 +7,7 @@ First-person 3D maze game (landscape only) built with React, Three.js and TypeSc
 ```bash
 npm install        # .npmrc already sets legacy-peer-deps
 npm run dev        # http://localhost:3000 (local WebSocket dev server)
-npm test           # 39 automated tests
+npm test           # 44 automated tests
 npm run lint       # TypeScript check
 npm run build      # production build into dist/
 npm run perf       # headless render benchmark (start `npm run dev` first)
@@ -27,7 +27,7 @@ npm run deploy     # build + publish to Cloudflare (see DEPLOYMENT.md)
 - Phase 3 (done): Maze Royale mode (up to 7 players, finishing order, 60-second final countdown, no shrinking zone), Royale HUD banner and animated results, data/handbook accuracy fixes.
 
 - Recently added: optional post-finish **Spectator**, **gamepad** support, separate lobby/match/Royale/victory music, per-character footsteps, local **text-chat mute + report** flow, **progress backup/restore** in Settings, and direct `/privacy` and `/terms` pages for store listings. See `CHANGELOG.md`, `REVIEW_REPORT.md` and `PLAY_STORE_NOTES.md`.
-- Security headers now include a Content-Security-Policy (see `public/_headers`; `server.ts --prod` mirrors it). Measured performance and the physical-device test checklist are in `PERFORMANCE.md`.
+- Security hardening: CSP plus HSTS/COOP/CORP headers, per-IP connection and upgrade caps, tighter frame/rate limits, procedural-maze whitelist and budgets, WebRTC payload validation, invisible-character stripping for names/chat, a gzip bomb cap on ghost codes, and `/favicon.ico` + `/robots.txt` routes. See `SECURITY.md`. Cloudflare Web Analytics is embedded in `index.html`. Measured performance and the physical-device test checklist are in `PERFORMANCE.md`.
 
 After deploying, follow `SETUP_CHECKLIST.md` to place your real values.
 

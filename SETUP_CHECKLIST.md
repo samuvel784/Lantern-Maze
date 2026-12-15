@@ -14,12 +14,12 @@ The game itself needs no keys or accounts. Only these are yours to fill in.
 ## 2. (Optional) Site name  ->  `wrangler.toml`
 Line: `name = "play"`. The name becomes the first part of your address. Change it before the first deploy if you want another.
 
-## 3. (Optional) Free Cloudflare Web Analytics  ->  `.env.production`
-1. Cloudflare dashboard > Web Analytics > add your site and copy the token it gives you.
-2. Create a file named `.env.production` in the project root containing:
-   `VITE_CF_ANALYTICS_TOKEN="PASTE_YOUR_TOKEN_HERE"`
-3. Run `npm run deploy`. Without the token, no analytics code is added.
-(I could not test whether Web Analytics accepts a `workers.dev` address, so check this in the dashboard.)
+## 3. Cloudflare Web Analytics (already on)
+
+The analytics beacon is embedded in `index.html` with the project token, so no build-time secret is
+needed. To use a different Cloudflare Web Analytics site, replace the `token` value in that
+`data-cf-beacon` attribute and run `npm run deploy`. The CSP already allows the Cloudflare
+analytics host.
 
 ## 4. Android app identity  ->  `public/.well-known/assetlinks.json`
 Replace both placeholders:

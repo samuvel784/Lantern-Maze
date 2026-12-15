@@ -263,15 +263,47 @@ async function packText(text: string): Promise<string> {
   return `GZ${bytesToBase64Url(new Uint8Array(buffer))}`;
 }
 
+const MAX_DECOMPRESSED_BYTES = 2_000_000;
+
+/** Reads a stream into text but aborts once it passes the cap, so a gzip bomb cannot freeze the tab. */
+async function readTextCapped(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('Ghost code expands to too much data.');
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function unpackText(code: string): Promise<string> {
   const isGzip = code.startsWith('GZ');
   const raw = base64UrlToBytes(code.slice(2));
-  if (!isGzip) return new TextDecoder().decode(raw);
+  if (!isGzip) {
+    if (raw.length > MAX_DECOMPRESSED_BYTES) throw new Error('Ghost code is too large.');
+    return new TextDecoder().decode(raw);
+  }
   if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open compressed ghost codes.');
   const bytes = new Uint8Array(raw.length);
   bytes.set(raw);
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).text();
+  return readTextCapped(stream, MAX_DECOMPRESSED_BYTES);
 }
 
 /** Encodes one ghost trace as a shareable `LMG1.…` code (gzip + base64url when supported). */

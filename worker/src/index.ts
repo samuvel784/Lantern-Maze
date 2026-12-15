@@ -3,7 +3,7 @@ import { MAZES } from '../../shared/mazeData/index.ts';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types.ts';
 import { MatchManager } from '../../server/matches/MatchManager.ts';
 import { registerSocketHandlers } from '../../server/networking/socketHandlers.ts';
-import { MiniIO } from '../../server/runtime/MiniIO.ts';
+import { MiniIO, normalizeClientIp } from '../../server/runtime/MiniIO.ts';
 
 interface Env {
   GAME_HUB: DurableObjectNamespace<GameHub>;
@@ -13,7 +13,17 @@ interface Env {
   EXTRA_ALLOWED_ORIGINS?: string;
   /** Safety cap so one noisy day cannot burn the whole free quota. */
   MAX_CONNECTIONS?: string;
+  /** Per-IP concurrent connection cap (default 8). */
+  MAX_CONNECTIONS_PER_IP?: string;
+  /** Per-IP WebSocket upgrades per minute (default 30). */
+  MAX_UPGRADES_PER_MINUTE?: string;
 }
+
+function envNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 
 function originAllowed(request: Request, env: Env): boolean {
   const origin = request.headers.get('Origin');
@@ -48,6 +58,7 @@ export class GameHub extends DurableObject<Env> {
         activeMatches: this.matches.getActiveMatchCount(),
         connections: this.io.connectionCount,
         mazeCount: MAZES.length,
+        traffic: this.io.getStats(),
       });
     }
 
@@ -55,19 +66,35 @@ export class GameHub extends DurableObject<Env> {
       return new Response('Expected a WebSocket connection.', { status: 426 });
     }
 
-    const max = Number(this.env.MAX_CONNECTIONS ?? 200);
+    const max = envNumber(this.env.MAX_CONNECTIONS, 80);
     if (this.io.connectionCount >= max) {
       return new Response('Server is full. Please try again in a few minutes.', { status: 503 });
     }
 
+    const ip = normalizeClientIp(request.headers.get('CF-Connecting-IP'));
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
 
-    const socket = this.io.attach({
-      send: (data) => server.send(data),
-      close: (code, reason) => server.close(code ?? 1000, reason),
-    });
+    const socket = this.io.attach(
+      {
+        send: (data) => server.send(data),
+        close: (code, reason) => server.close(code ?? 1000, reason),
+      },
+      { ip },
+      {
+        maxPerIp: envNumber(this.env.MAX_CONNECTIONS_PER_IP, 8),
+        maxUpgradesPerMinute: envNumber(this.env.MAX_UPGRADES_PER_MINUTE, 30),
+      },
+    );
+    if (!socket) {
+      try {
+        server.close(1013, 'Too many connections from this address.');
+      } catch {
+        // socket already closing
+      }
+      return new Response('Too many connections from this address.', { status: 429 });
+    }
     server.addEventListener('message', (event) => {
       this.io.handleMessage(socket, typeof event.data === 'string' ? event.data : '');
     });
@@ -81,6 +108,28 @@ export class GameHub extends DurableObject<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // Small well-known files: answer here so browsers and crawlers never hit the
+    // SPA fallback (which used to produce 404s in analytics).
+    if (url.pathname === '/favicon.ico') {
+      return new Response(null, {
+        status: 204,
+        headers: { 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
+    if (url.pathname === '/robots.txt') {
+      return new Response('User-agent: *\nAllow: /\n', {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+    // Chrome DevTools probes this path on its own; an empty 204 keeps logs clean.
+    if (url.pathname === '/.well-known/appspecific/com.chrome.devtools.json') {
+      return new Response(null, { status: 204 });
+    }
 
     if (url.pathname === '/ws' || url.pathname === '/health') {
       if (!originAllowed(request, env)) {

@@ -200,6 +200,25 @@ Notes:
 - Heap stayed between 32 MB and 56 MB across all twelve benchmark cells.
 - The benchmark uses CPU throttling, not a mobile GPU; no claim is made that the phone rows predict real phone frame rates.
 
+## Eighth pass (abuse hardening + 404 fixes)
+
+Threat-model review of every attacker-reachable entry point (Worker, Durable Object, socket handlers,
+validators, client importers, headers, build). Fixed availability/quota abuse first, then platform
+hardening. Details and accepted risks are in `SECURITY.md`.
+
+| Check | Method | Result |
+| --- | --- | --- |
+| App + Worker typecheck | `npm run lint` | Pass |
+| Unit/integration suite | `npm test` | 44 passed, 0 failed (5 new security tests) |
+| Production build | `npm run build` | Pass (chunk-size warning only) |
+| CSP + analytics | `npm run smoke:csp` against `server.ts --prod` | Pass (header present, lobby, WebGL, WebSocket, no violations) |
+| `/favicon.ico` + `/robots.txt` | `server.ts --prod` request | 204 and `text/plain` allow-all |
+| Per-IP caps, whitelists, gzip cap | New unit tests | Pass |
+
+Not re-run: the full `wrangler dev --local` e2e (worker e2e needs a local Worker run; the Worker path was
+type-checked and the shared limits are unit-tested). Real-device and real-NAT voice checks remain in
+`PERFORMANCE.md`/Remaining.
+
 ## Remaining / not verified
 
 - No viewport-matrix run on physical hardware (tooling limitation above); the emulated matrix in `PERFORMANCE.md` covers rendering, not layout on real screens.
@@ -213,4 +232,4 @@ Notes:
 
 - Should the Under-13 age group be the default on first launch, or should the player be forced to pick before continuing? (Currently Under-13 is preselected.)
 - For the Play listing, which target age group will you declare?
-- Do you want the optional Cloudflare Web Analytics token enabled?
+- Do you want per-room join approval (host accepts each newcomer) added on top of the room code?

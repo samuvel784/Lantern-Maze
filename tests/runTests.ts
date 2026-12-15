@@ -44,7 +44,11 @@ import {
   sanitizeDisplayName,
   sanitizeRoomCode,
 } from '../shared/validation.ts';
-import { MatchManager, MAX_PLAYERS_PER_MATCH } from '../server/matches/MatchManager.ts';
+import {
+  MatchManager,
+  MAX_PLAYERS_PER_MATCH,
+  sanitizeProceduralParams,
+} from '../server/matches/MatchManager.ts';
 import { getSpawnWorldPosition } from '../shared/spawns.ts';
 import { CHARACTER_IDS, isEmoteKind, sanitizeCharacterId } from '../shared/characters.ts';
 import { hasAcceptedCurrentTerms, recordTermsAcceptance } from '../src/storage/TermsStorage.ts';
@@ -53,7 +57,11 @@ import { OPEN_SOURCE_NOTICES } from '../src/legal/openSourceNotices.ts';
 import { worldToGrid } from '../shared/collision.ts';
 import { ROYALE_FINISH_WINDOW_MS, ROYALE_MAX_PLAYERS } from '../shared/mazeMechanics.ts';
 import { registerSocketHandlers } from '../server/networking/socketHandlers.ts';
-import { SlidingWindowRateLimiter } from '../server/validation/inputValidation.ts';
+import {
+  SlidingWindowRateLimiter,
+  sanitizeIceCandidate,
+  sanitizeSessionDescription,
+} from '../server/validation/inputValidation.ts';
 import {
   AudioManager,
   type SpatialSoundOptions,
@@ -398,6 +406,8 @@ async function run(): Promise<void> {
     const kicked = mm.kickPlayer('h1', 'g2');
     assert.equal(kicked.ok, true);
     assert.equal(kicked.data!.snapshot.players.length, 2);
+    const rejoin = mm.joinPrivateMatch('g2', priv.data.roomCode, 'UnreadyGuest');
+    assert.equal(rejoin.code, 'BANNED', 'a kicked socket cannot rejoin the same room');
     const readyAfterKick = mm.startMatch('h1');
     assert.equal(readyAfterKick.ok, true);
 
@@ -2471,6 +2481,87 @@ async function run(): Promise<void> {
     assert.equal(rematch.code, 'NOT_ENOUGH_PLAYERS');
     assert.equal(internal.status, 'completed', 'failed rematch must not half-reset the room');
     assert.equal(internal.players.get('host')!.ready, false, 'ready flags are restored');
+  });
+
+  // 40-44. Security hardening: invisible-character stripping, procedural whitelist,
+  // WebRTC payload caps, per-IP attach limits and the ghost decompression cap.
+  await test('Sanitizers strip bidi/zero-width spoofing and mask names normally', () => {
+    const spoof = sanitizeDisplayName('Host\u202Eevil\u200Bname');
+    assert.equal(spoof.valid, true);
+    assert.ok(!/[\u202A-\u202E\u200B-\u200F\uFEFF]/.test(spoof.value), 'invisible characters removed');
+    const chat = sanitizeChatMessage('Hello\u2066there\u2069');
+    assert.equal(chat.valid, true);
+    assert.ok(!/[\u2066-\u2069]/.test(chat.value));
+    assert.equal(sanitizeDisplayName('\u202E\u202D\u202C').valid, false, 'invisible-only names are rejected');
+  });
+
+  await test('Procedural maze requests are whitelisted before generation', () => {
+    const good = sanitizeProceduralParams({
+      seed: 'DAILY-2026',
+      difficulty: 'Hard',
+      size: 'standard',
+      materialTheme: 'stone',
+    });
+    // 'stone' is not a material theme, so the whitelist rejects the whole request.
+    assert.equal(good, null);
+    const valid = sanitizeProceduralParams({
+      seed: 'DAILY-2026',
+      difficulty: 'Hard',
+      size: 'standard',
+      materialTheme: 'limestone',
+    });
+    assert.ok(valid);
+    assert.equal(sanitizeProceduralParams({
+      seed: 'x'.repeat(33),
+      difficulty: 'Hard',
+      size: 'standard',
+      materialTheme: 'limestone',
+    }), null, 'oversized seeds rejected');
+    assert.equal(sanitizeProceduralParams({
+      seed: 'ok',
+      difficulty: 'Impossible',
+      size: 'standard',
+      materialTheme: 'limestone',
+    }), null, 'unknown difficulty rejected');
+  });
+
+  await test('WebRTC signalling payloads are type-checked and size-capped', () => {
+    assert.ok(sanitizeSessionDescription({ type: 'offer', sdp: 'v=0' }));
+    assert.equal(sanitizeSessionDescription({ type: 'offer', sdp: 'x'.repeat(12_001) }), null);
+    assert.equal(sanitizeSessionDescription({ type: 'nope', sdp: 'v=0' }), null);
+    assert.equal(sanitizeSessionDescription({ type: 'offer', sdp: 42 }), null);
+    assert.ok(sanitizeIceCandidate({ candidate: 'candidate:1 1 UDP 1 1.2.3.4 1 typ host' }));
+    assert.equal(sanitizeIceCandidate({ candidate: 'x'.repeat(1_001) }), null);
+    assert.equal(sanitizeIceCandidate({ candidate: { nested: true } }), null);
+    assert.ok(sanitizeIceCandidate({ candidate: '', sdpMid: 'audio', sdpMLineIndex: 0 }));
+  });
+
+  await test('Per-IP connection caps and upgrade budgets are enforced by MiniIO', () => {
+    const io = new MiniIO<ClientToServerEvents, ServerToClientEvents>();
+    const transport = { send: () => undefined, close: () => undefined };
+    const limits = { maxPerIp: 2, maxUpgradesPerMinute: 5 };
+    const a = io.attach(transport, { ip: '203.0.113.4' }, limits);
+    const b = io.attach(transport, { ip: '203.0.113.4' }, limits);
+    const c = io.attach(transport, { ip: '203.0.113.4' }, limits);
+    assert.ok(a && b);
+    assert.equal(c, null, 'third concurrent socket from one IP is refused');
+    io.handleClose(a!);
+    const d = io.attach(transport, { ip: '203.0.113.4' }, limits);
+    assert.ok(d, 'closing a socket frees its IP slot');
+    assert.equal(io.connectionCountForIp('203.0.113.4'), 2);
+    io.handleClose(b!);
+    io.handleClose(d!);
+    assert.equal(io.connectionCountForIp('203.0.113.4'), 0);
+  });
+
+  await test('A gzip ghost bomb is refused instead of exhausting memory', async () => {
+    const payload = 'A'.repeat(3_000_000);
+    const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const code = `LMG1.GZ${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+    assert.equal(await decodeGhostChallenge(code), null);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
