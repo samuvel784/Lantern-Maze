@@ -7,8 +7,9 @@ Prepared for the owner (Samuvel K). Nothing here is deployed automatically.
 | Field | Value |
 | --- | --- |
 | App name | **Lantern Maze** (11 / 30 characters) |
-| Version | **1.0.0** |
+| Version | **1.1.0** |
 | Release date | **December 15, 2026** |
+| First release | **December 10, 2026** (v1.0.0) |
 | Category | **Games → Adventure** (secondary: Puzzle) |
 | Tags | maze, escape room, 3D, first-person, co-op, multiplayer, puzzle, free |
 | Price | Free — no ads, no in-app purchases |
@@ -48,6 +49,13 @@ Prepared for the owner (Samuvel K). Nothing here is deployed automatically.
 6. Optional tablet screenshots and a short 30-second gameplay video.
 
 Version and dates are also defined in `src/legal/legalContent.ts`; keep that file in sync with the store listing.
+
+**Release history:**
+
+| Version | Date | Notes |
+| --- | --- | --- |
+| 1.1.0 | December 15, 2026 | Security hardening, Cloudflare Web Analytics, favicon/robots 404 fixes, CI and public game details. |
+| 1.0.0 | December 10, 2026 | First public release: 30 story mazes, solo/Endless/Daily, Relic Hunt, ghost racing, Maze Royale, 4-player co-op, voice chat. |
 
 ## What the app collects and sends
 

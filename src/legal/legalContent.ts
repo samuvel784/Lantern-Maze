@@ -3,9 +3,16 @@ export const DEVELOPER_NAME = 'Samuvel K';
 export const CONTACT_URL = 'https://portfolio-beta-sam.vercel.app';
 export const WEBSITE_URL = 'https://play.lantern-maze.workers.dev';
 export const TAGLINE = 'Explore. Remember. Escape.';
-export const GAME_VERSION = '1.0.0';
+export const GAME_VERSION = '1.1.0';
 export const RELEASE_DATE_ISO = '2026-12-15';
 export const RELEASE_DATE = 'December 15, 2026';
+export const INITIAL_RELEASE_DATE_ISO = '2026-12-10';
+export const INITIAL_RELEASE_DATE = 'December 10, 2026';
+/** Newest first. Keep in sync with GAME_VERSION, package.json and CHANGELOG.md. */
+export const RELEASES = [
+  { version: '1.1.0', date: RELEASE_DATE_ISO },
+  { version: '1.0.0', date: INITIAL_RELEASE_DATE_ISO },
+] as const;
 export const SHORT_DESCRIPTION =
   'Explore 30 first-person 3D mazes solo or with a 4-player squad.';
 export const FULL_DESCRIPTION = `Lantern Maze is a free first-person 3D maze game. Light your lantern, learn the corridors and find the great castle gate — nobody tells you where the exit is.

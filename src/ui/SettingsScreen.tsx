@@ -41,6 +41,7 @@ import {
   DEVELOPER_NAME,
   GAME_NAME,
   GAME_VERSION,
+  INITIAL_RELEASE_DATE,
   LEGAL_DOCS,
   RELEASE_DATE,
   type LegalDocId,
@@ -1042,7 +1043,8 @@ export function SettingsScreen({
               {GAME_NAME} · Version {GAME_VERSION} · Released {RELEASE_DATE}
             </p>
             <p className="text-[11px] text-[#6b7280]">
-              Developed by {DEVELOPER_NAME} · © {COPYRIGHT_YEAR} {DEVELOPER_NAME}. All rights reserved.
+              First released {INITIAL_RELEASE_DATE} · Developed by {DEVELOPER_NAME} · © {COPYRIGHT_YEAR}{' '}
+              {DEVELOPER_NAME}. All rights reserved.
             </p>
           </section>
 

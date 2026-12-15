@@ -3,6 +3,8 @@
 First-person 3D maze game (landscape only) built with React, Three.js and TypeScript.
 30 campaign mazes, Endless and Daily modes, Relic Hunt, ghost racing, medals, Maze Royale, and squad co-op with proximity voice.
 
+Current release: **v1.1.0** (December 15, 2026) · first release **v1.0.0** (December 10, 2026).
+
 ## Run locally
 ```bash
 npm install        # .npmrc already sets legacy-peer-deps

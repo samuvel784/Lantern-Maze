@@ -57,8 +57,10 @@ import {
   CONTACT_URL,
   DEVELOPER_NAME,
   GAME_VERSION,
+  INITIAL_RELEASE_DATE_ISO,
   LEGAL_DOCS,
   RELEASE_DATE_ISO,
+  RELEASES,
   SHORT_DESCRIPTION,
   TERMS_VERSION,
   WEBSITE_URL,
@@ -2581,9 +2583,25 @@ async function run(): Promise<void> {
     assert.match(RELEASE_DATE_ISO, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(SHORT_DESCRIPTION.length <= 80, 'Play Store short description fits 80 chars');
     assert.ok(SHORT_DESCRIPTION.length > 20);
+
+    // Release history: newest first, current version first, initial release preserved.
+    assert.equal(RELEASES[0].version, GAME_VERSION);
+    assert.equal(RELEASES[0].date, RELEASE_DATE_ISO);
+    assert.equal(RELEASES[1].version, '1.0.0');
+    assert.equal(RELEASES[1].date, INITIAL_RELEASE_DATE_ISO);
+    assert.equal(INITIAL_RELEASE_DATE_ISO, '2026-12-10');
+    assert.ok(RELEASES[0].date > RELEASES[1].date, 'release dates are newest first');
+
     const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
     assert.ok(html.includes(`"version": "${GAME_VERSION}"`), 'JSON-LD version matches');
-    assert.ok(html.includes(`"datePublished": "${RELEASE_DATE_ISO}"`), 'JSON-LD date matches');
+    assert.ok(
+      html.includes(`"datePublished": "${INITIAL_RELEASE_DATE_ISO}"`),
+      'JSON-LD first-published date matches',
+    );
+    assert.ok(
+      html.includes(`"dateModified": "${RELEASE_DATE_ISO}"`),
+      'JSON-LD modified date matches',
+    );
     assert.ok(html.includes(WEBSITE_URL), 'canonical/og URL matches');
     assert.ok(html.includes('/og-image.png'), 'social image is referenced');
     assert.ok(

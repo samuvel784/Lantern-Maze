@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — December 15, 2026
 
 ### Added
 - **Game details & store listing**: public version and release date in Settings, Open Graph/Twitter metadata, a 1200×630 social share image, VideoGame JSON-LD, and ready-to-paste Play Store copy (title, short/full description, category, tags, screenshots) in `PLAY_STORE_NOTES.md`.
@@ -92,3 +92,13 @@
 - Build output now splits Three.js, React, icon and motion vendor code into long-lived chunks.
 - Removed the stray `bun.lock`; npm is the documented package manager and `package-lock.json` is authoritative.
 - Many smaller UI, storage and config fixes (see `REVIEW_REPORT.md`).
+
+## 1.0.0 — December 10, 2026
+
+First public release.
+
+- 30 handcrafted story mazes across five chapters, plus Endless, Daily and procedural free play.
+- Solo campaign, Relic Hunt, ghost racing with medals, Maze Royale and 4-player squad co-op.
+- Private rooms with six-character codes, invite links, text chat, quick callouts, map pings and
+  optional peer-to-peer voice chat.
+- Local progress, settings, control layout, legal pages, PWA install and offline-capable build.
