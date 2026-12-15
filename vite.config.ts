@@ -18,7 +18,7 @@ export default defineConfig(() => {
           name: 'Lantern Maze',
           short_name: 'Lantern Maze',
           description:
-            'Explore 30 distinct open-air 3D mazes in solo campaign, free play, or cooperative 4-player squads.',
+            'Explore 30 distinct open-air 3D mazes in solo campaign, Daily and Weekly challenges, or cooperative 4-player squads.',
           theme_color: '#0e1014',
           background_color: '#0e1014',
           display: 'fullscreen',

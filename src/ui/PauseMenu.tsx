@@ -19,7 +19,7 @@ export function PauseMenu({
   const [confirmAction, setConfirmAction] = useState<'restart' | 'leave' | null>(null);
 
   return (
-    <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center bg-[#090b10]/84 p-4 overflow-y-auto">
+    <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center bg-[#090b10]/84 p-3 sm:p-4">
       <div className="w-full max-w-sm rounded-xl border border-[#d4a037]/30 bg-[#14171f] p-6 shadow-2xl">
         <h2 className="font-display mb-1 text-2xl font-bold text-[#f2ece1]">
           Expedition Paused

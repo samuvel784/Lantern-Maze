@@ -80,7 +80,9 @@ import { isEmoteKind, type EmoteKind } from '../shared/characters.ts';
 import { buildMazeBriefing } from '../shared/storyLevels.ts';
 import { loadGhostTrace, resetGhostTraces } from './storage/GhostStorage.ts';
 import {
+  loadProceduralCompletions,
   loadWeeklyChallenge,
+  recordProceduralCompletion,
   recordWeeklyCompletion,
   weeklyWeekKeyFromMazeId,
 } from './storage/ChallengeStorage.ts';
@@ -125,10 +127,12 @@ interface VictoryState {
   isNewGhostPb?: boolean;
   rivalStandings?: { name: string; timeMs: number; isPlayer?: boolean }[];
   recap?: RunRecap;
+  /** Each squad member's own explored route, keyed by player id. */
+  playerRecaps?: Record<string, RunRecap>;
   firstWin?: boolean;
 }
 
-const CELEBRATION_DURATION_SECONDS = 15;
+const CELEBRATION_DURATION_SECONDS = 60;
 const DEFAULT_MAZE = MAZES[0];
 const FEATURE_TIP_KEY = 'labyrinth_feature_tip_v1';
 
@@ -270,7 +274,10 @@ export default function App() {
     clearInviteCodeFromUrl();
   }, []);
 
-  const [mapDrawerMode, setMapDrawerMode] = useState<'campaign' | 'freeplay'>('campaign');
+  const [collectionRefreshTick, setCollectionRefreshTick] = useState(() => Date.now());
+  const [proceduralCompletions, setProceduralCompletions] = useState<string[]>(() =>
+    loadProceduralCompletions(),
+  );
   const [selectedMazeId, setSelectedMazeId] = useState<string>(() => {
     const active = MAZES.find((m) => m.order === campaignRef.current.currentLevelOrder);
     return active?.id ?? DEFAULT_MAZE.id;
@@ -333,6 +340,14 @@ export default function App() {
     }, 3500);
     return () => window.clearTimeout(timer);
   }, [lobbyError]);
+  const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lobbyNotice) return;
+    const timer = window.setTimeout(() => {
+      setLobbyNotice(null);
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [lobbyNotice]);
   const [match, setMatch] = useState<MatchRoomSnapshot | null>(null);
   // Maze Royale: convert the server's "ms left" into a local deadline each time a fresh snapshot arrives.
   const royaleDeadlineAt = useMemo(
@@ -372,8 +387,6 @@ export default function App() {
 
   const [pointerLocked, setPointerLocked] = useState(false);
   const [pointerLockFallback, setPointerLockFallback] = useState(false);
-  const [nearExit, setNearExit] = useState(false);
-  const [exitDistanceMeters, setExitDistanceMeters] = useState(99);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -433,6 +446,28 @@ export default function App() {
     const targetId = match?.mazeId ?? selectedMazeId;
     return getMazeById(targetId) ?? DEFAULT_MAZE;
   }, [match?.mazeDefinition, match?.proceduralParams, match?.mazeId, proceduralMazeDef, selectedMazeId]);
+
+  // Current Daily & Weekly mazes are part of the map collection alongside the campaign worlds.
+  const dailyChallengeParams = useMemo(() => getDailyMazeParams(), [collectionRefreshTick]);
+  const weeklyChallengeParams = useMemo(() => getWeeklyMazeParams(), [collectionRefreshTick]);
+  const dailyChallengeMaze = useMemo(
+    () => generateProceduralMaze(dailyChallengeParams),
+    [dailyChallengeParams],
+  );
+  const weeklyChallengeMaze = useMemo(
+    () => generateProceduralMaze(weeklyChallengeParams),
+    [weeklyChallengeParams],
+  );
+  const collectionMazes = useMemo(
+    () => [dailyChallengeMaze, weeklyChallengeMaze, ...MAZES],
+    [dailyChallengeMaze, weeklyChallengeMaze],
+  );
+
+  useEffect(() => {
+    if (screen !== 'lobby') return;
+    const timer = window.setInterval(() => setCollectionRefreshTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [screen]);
 
   // Story levels have fixed rules (ghost / marbles / rivals); these apply while a story level is being played solo.
   const [storyRuleOverride, setStoryRuleOverride] = useState<MazeRuleConfig | null>(null);
@@ -543,7 +578,7 @@ export default function App() {
             title: 'Connection Interrupted',
             message:
               reason ||
-              'Lost connection to the multiplayer server. Attempt to reconnect or continue offline in Campaign / Free Play.',
+              'Lost connection to the multiplayer server. Attempt to reconnect or continue offline in Campaign.',
           });
         }
       },
@@ -627,7 +662,6 @@ export default function App() {
         setPaused(false);
         setShowMapDrawer(false);
         setShowEndlessModal(false);
-        setNearExit(false);
         setMessages([]);
         setChatError(null);
         setVictoryInfo(null);
@@ -723,6 +757,9 @@ export default function App() {
             ? { isNewBest: false, previousBestMs: undefined, unlockedNextMazeName: undefined }
             : recordMatchVictoryStats(maze.id, recordedMs);
         setVictoryActionError(null);
+        if (maze.isProcedural) {
+          setProceduralCompletions(recordProceduralCompletion(maze.id));
+        }
         setVictoryInfo({
           maze,
           isSolo: false,
@@ -733,6 +770,7 @@ export default function App() {
           unlockedNextMazeName: statsOutcome.unlockedNextMazeName,
           medal: recordedMs === undefined ? undefined : evaluateMedal(recordedMs, maze.parTimesMs),
           recap: engineRef.current?.getRecapData() ?? undefined,
+          playerRecaps: engineRef.current?.getSquadRecapData() ?? undefined,
           firstWin: wasFirstWin,
         });
         setPaused(false);
@@ -774,9 +812,13 @@ export default function App() {
         setShowMapDrawer(false);
         setVictoryInfo(null);
         setHudNotice(null);
-        setNearExit(false);
+        setLobbyNotice(null);
         setLobbyError(reason || 'You were removed from the squad by the host.');
         setScreen('lobby');
+      },
+      onLobbyNotice: ({ text }) => {
+        setLobbyNotice(text);
+        pushNotice(text, 3200);
       },
       onQuickCallout: (callout) => {
         const selfId = networkRef.current?.getSocketId() || '';
@@ -934,6 +976,9 @@ export default function App() {
           const outcome = finishedMaze.isProcedural
             ? { isNewBest: Boolean(summary?.isNewGhostPb), previousBestMs: undefined, unlockedNextMazeName: undefined }
             : recordMatchVictoryStats(finishedMaze.id, ms);
+          if (finishedMaze.isProcedural) {
+            setProceduralCompletions(recordProceduralCompletion(finishedMaze.id));
+          }
           setVictoryActionError(null);
           setVictoryInfo({
             maze: finishedMaze,
@@ -951,10 +996,6 @@ export default function App() {
             firstWin: wasFirstWin,
           });
           beginOutdoorCelebration();
-        },
-        onExitProximityChange: (near, dist) => {
-          setNearExit(near);
-          setExitDistanceMeters(dist);
         },
         onContextLost: (lost) => {
           setWebglLost(lost);
@@ -1021,6 +1062,7 @@ export default function App() {
       onVictory: (s) => callbacksRef.current().onVictory(s),
       onMatchClosed: (p) => callbacksRef.current().onMatchClosed?.(p),
       onLobbyKicked: (p) => callbacksRef.current().onLobbyKicked?.(p),
+      onLobbyNotice: (p) => callbacksRef.current().onLobbyNotice?.(p),
       onQuickCallout: (c) => callbacksRef.current().onQuickCallout?.(c),
       onChatMessage: (m) => callbacksRef.current().onChatMessage(m),
       onEmote: (p) => callbacksRef.current().onEmote?.(p),
@@ -1240,6 +1282,30 @@ export default function App() {
   const handleSelectMazeFromDrawer = useCallback(
     (maze: MazeDefinition) => {
       audioRef.current?.playUIClick();
+      let params: ProceduralMazeParams | null = null;
+      if (maze.isProcedural) {
+        if (maze.id === dailyChallengeMaze.id) params = dailyChallengeParams;
+        else if (maze.id === weeklyChallengeMaze.id) params = weeklyChallengeParams;
+        if (!params) return;
+        setProceduralParams(params);
+        setProceduralMazeDef(maze);
+        setSelectedMazeId(maze.id);
+        maybeShowFeatureTip(params.isWeekly ? 'weekly' : params.isDaily ? 'daily' : 'endless');
+        if (matchRef.current && matchRef.current.hostId === localPlayerId) {
+          const selectedParams = params;
+          const selectedMazeIdToSync = maze.id;
+          void networkRef.current
+            ?.updateLobbyConfig({ mazeId: selectedMazeIdToSync, proceduralParams: selectedParams })
+            .then((res) => {
+              if (!res.ok) {
+                setLobbyError(res.error || 'Could not update squad map.');
+              } else if (res.data) {
+                setMatch(res.data);
+              }
+            });
+        }
+        return;
+      }
       setProceduralParams(null);
       setProceduralMazeDef(null);
       setSelectedMazeId(maze.id);
@@ -1254,7 +1320,14 @@ export default function App() {
         });
       }
     },
-    [localPlayerId],
+    [
+      dailyChallengeMaze.id,
+      dailyChallengeParams,
+      localPlayerId,
+      maybeShowFeatureTip,
+      weeklyChallengeMaze.id,
+      weeklyChallengeParams,
+    ],
   );
 
   /** Rules for a solo launch: story levels use their own fixed rules, everything else uses the player's choices. */
@@ -1282,7 +1355,6 @@ export default function App() {
       setShowMapDrawer(false);
       setShowEndlessModal(false);
       setLatestSplit(null);
-      setNearExit(false);
       setVictoryInfo(null);
       setHudNotice(null);
       pendingMatchRef.current = { isSolo: true, maze };
@@ -1313,9 +1385,6 @@ export default function App() {
       setProceduralParams(params);
       setProceduralMazeDef(maze);
       setSelectedMazeId(maze.id);
-      if (!matchRef.current && queueMode === 'campaign') {
-        setQueueMode('freeplay');
-      }
       setShowEndlessModal(false);
       setShowMapDrawer(false);
 
@@ -1333,7 +1402,7 @@ export default function App() {
         handleStartSoloRun(maze);
       }
     },
-    [handleStartSoloRun, localPlayerId, queueMode, maybeShowFeatureTip],
+    [handleStartSoloRun, localPlayerId, maybeShowFeatureTip],
   );
 
   const handleSelectDailyTrial = useCallback(() => {
@@ -1400,7 +1469,7 @@ export default function App() {
       return;
     }
 
-    if (queueMode === 'campaign' || queueMode === 'freeplay') {
+    if (queueMode === 'campaign') {
       handleStartSoloRun(selectedMazeDef);
       return;
     }
@@ -1614,7 +1683,7 @@ export default function App() {
     setLobbyError(null);
     setConnectionError(null);
     setHudNotice(null);
-    setNearExit(false);
+    setLobbyNotice(null);
     setScreen('lobby');
   }, [clearCelebrationTimer]);
 
@@ -1652,7 +1721,6 @@ export default function App() {
     setHudNotice(null);
     setCalloutAlert(null);
     setLatestSplit(null);
-    setNearExit(false);
     setScreen('lobby');
   }, [clearCelebrationTimer]);
 
@@ -1780,10 +1848,6 @@ export default function App() {
   const handleCloseHandbook = useCallback(() => {
     audioRef.current?.playUIClick();
     setShowHandbook(false);
-  }, []);
-
-  const handleToggleTorch = useCallback(() => {
-    engineRef.current?.toggleTorch();
   }, []);
 
   const handleToggleLanternMode = useCallback(() => {
@@ -2081,6 +2145,7 @@ export default function App() {
               localPlayerId={localPlayerId}
               isSearching={isSearching}
               errorMessage={lobbyError}
+              noticeMessage={lobbyNotice}
               voiceStatus={voiceStatus}
               peerVoiceStates={peerVoiceStates}
               messages={visibleMessages}
@@ -2092,7 +2157,6 @@ export default function App() {
                 setLobbyError(null);
                 setQueueMode(m);
                 if (m === 'campaign') {
-                  setMapDrawerMode('campaign');
                   const currentCampMaze =
                     MAZES.find((mz) => mz.order === campaignRef.current.currentLevelOrder) ??
                     MAZES[0];
@@ -2101,8 +2165,6 @@ export default function App() {
                     setProceduralMazeDef(null);
                     setSelectedMazeId(currentCampMaze.id);
                   }
-                } else if (m === 'freeplay') {
-                  setMapDrawerMode('freeplay');
                 }
               }}
               onChangeRules={handleChangeRules}
@@ -2117,7 +2179,7 @@ export default function App() {
               inviteCode={inviteCode}
               onOpenMapDrawer={() => {
                 audioRef.current?.playUIClick();
-                setMapDrawerMode(queueMode === 'campaign' ? 'campaign' : 'freeplay');
+                setCollectionRefreshTick(Date.now());
                 setShowMapDrawer(true);
               }}
               onEditProfile={() => {
@@ -2163,19 +2225,12 @@ export default function App() {
 
         {screen === 'lobby' && showMapDrawer && (
           <MapSelectorDrawer
-            mazes={MAZES}
+            mazes={collectionMazes}
             selectedMaze={selectedMazeDef}
             campaign={campaign}
-            mode={mapDrawerMode}
+            completedProceduralIds={proceduralCompletions}
             allUnlocked={Boolean(matchRef.current) || queueMode === 'private'}
             canEdit={canEditLobbyMap}
-            onChangeMode={(nextMode) => {
-              audioRef.current?.playUIClick();
-              setMapDrawerMode(nextMode);
-              if (!matchRef.current && (queueMode === 'campaign' || queueMode === 'freeplay')) {
-                setQueueMode(nextMode);
-              }
-            }}
             onSelectMaze={handleSelectMazeFromDrawer}
             onOpenEndlessGenerator={() => {
               audioRef.current?.playUIClick();
@@ -2184,7 +2239,7 @@ export default function App() {
               setShowEndlessModal(true);
             }}
             onLaunchMaze={
-              !match && (queueMode === 'campaign' || queueMode === 'freeplay')
+              !match && queueMode === 'campaign'
                 ? (maze) => {
                     setShowMapDrawer(false);
                     handleStartSoloRun(maze);
@@ -2201,7 +2256,7 @@ export default function App() {
         {screen === 'lobby' && showEndlessModal && (
           <EndlessGeneratorModal
             initialParams={proceduralParams}
-            canLaunchSolo={!match && (queueMode === 'campaign' || queueMode === 'freeplay')}
+            canLaunchSolo={!match && queueMode === 'campaign'}
             onSelectProcedural={handleSelectProcedural}
             onClose={() => {
               audioRef.current?.playUIClick();
@@ -2212,7 +2267,6 @@ export default function App() {
 
         {showHandbook && (
           <SurvivalHandbookModal
-            torchEnabled={torchEnabled}
             lanternMode={lanternMode}
             lanternColor={settings.lanternColor}
             ambientVolume={settings.ambientVolume}
@@ -2222,7 +2276,6 @@ export default function App() {
             micActive={voiceStatus.micStatus === 'active' && !voiceStatus.muted}
             speakerEnabled={voiceStatus.speakerEnabled}
             quickChatMacros={settings.quickChatMacros}
-            onToggleTorch={handleToggleTorch}
             onToggleLanternMode={handleToggleLanternMode}
             onSelectLanternColor={handleSelectLanternColor}
             onChangeAmbientVolume={handleChangeAmbientVolume}
@@ -2261,8 +2314,6 @@ export default function App() {
               localPlayerId={localPlayerId}
               pointerLocked={pointerLocked}
               pointerLockFallback={pointerLockFallback}
-              nearExit={nearExit}
-              exitDistanceMeters={exitDistanceMeters}
               messages={visibleMessages}
               chatError={chatError}
               voiceStatus={voiceStatus}
@@ -2292,7 +2343,6 @@ export default function App() {
               onVirtualJoystick={handleVirtualJoystick}
               onTouchLook={handleTouchLook}
               onTouchSprint={handleTouchSprint}
-              onToggleTorch={handleToggleTorch}
               onToggleLanternMode={handleToggleLanternMode}
               onDeployMarker={handleDeployMarker}
               onEmote={handleEmote}
@@ -2339,8 +2389,6 @@ export default function App() {
               winnerName={victoryInfo.winnerName}
               players={match?.players ?? []}
               medal={victoryInfo.medal}
-              secondsRemaining={celebrationSecondsLeft}
-              totalSeconds={CELEBRATION_DURATION_SECONDS}
               onContinue={transitionCelebrationToVictory}
             />
           )}
@@ -2368,9 +2416,9 @@ export default function App() {
             medal={victoryInfo.medal}
             splits={victoryInfo.splits}
             recap={victoryInfo.recap}
+            playerRecaps={victoryInfo.playerRecaps}
             firstWin={victoryInfo.firstWin}
             actionError={victoryActionError}
-            onCapturePhoto={() => engineRef.current?.capturePhoto() ?? null}
             isNewGhostPb={victoryInfo.isNewGhostPb}
             rivalStandings={victoryInfo.rivalStandings}
             campaignStats={campaignStats}

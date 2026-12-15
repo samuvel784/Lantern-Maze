@@ -364,6 +364,81 @@ export function SettingsScreen({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+          {/* Layout & Device Mode (top of the settings page) */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#d4a037]">
+              Layout &amp; Device Mode
+            </h3>
+            <div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">Device Mode</div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: 'mobile', label: 'Mobile Mode', sub: 'On-screen controllers shown' },
+                    { id: 'pc', label: 'PC / Laptop Mode', sub: 'Keyboard & mouse only' },
+                  ] as { id: TouchControlsMode; label: string; sub: string }[]
+                ).map((item) => {
+                  const active = settings.touchControls === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => updateField('touchControls', item.id)}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
+                          : 'border-white/10 bg-[#0e1015] text-[#c6c1b8] hover:border-white/25'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">{item.label}</span>
+                      <span className="block text-[10px] text-[#9ca3af]">{item.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-[#9ca3af]">
+                Mobile Mode is the default and shows all touch controllers on every device. Choose
+                PC / Laptop Mode to hide them and play with keyboard and mouse.
+              </p>
+            </div>
+            {onOpenHudEditor && (
+              <div className="rounded-xl border border-white/10 bg-[#0e1015] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-[#f2ece1]">
+                      On-Screen Controller Placement
+                    </div>
+                    <div className="text-[11px] text-[#9ca3af]">
+                      {settings.hudLayout.customized
+                        ? 'Custom layout active across lobby and maze.'
+                        : 'Drag and resize joystick, sprint lock, actions, and comms.'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {settings.hudLayout.customized && (
+                      <button
+                        type="button"
+                        onClick={() => updateField('hudLayout', cloneDefaultHudLayout())}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#151821] px-2.5 py-1.5 text-xs font-medium text-[#c6c1b8] hover:text-white"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenHudEditor}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#d4a037]/20 border border-[#d4a037]/50 px-3 py-1.5 text-xs font-semibold text-[#f4c55b] hover:bg-[#d4a037]/30"
+                    >
+                      <Move className="h-3.5 w-3.5" />
+                      <span>Edit Layout</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Graphics & Device Performance */}
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -505,7 +580,7 @@ export function SettingsScreen({
             />
 
             <div>
-              <div className="mb-1.5 text-xs text-[#c6c1b8]">Dynamic Torch Shadow Range</div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">Dynamic Lantern Shadow Range</div>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -544,7 +619,7 @@ export function SettingsScreen({
             />
 
             <SliderRow
-              label="Torch Brightness"
+              label="Lantern Brightness"
               value={settings.torchBrightness}
               min={0.5}
               max={1.6}
@@ -554,7 +629,7 @@ export function SettingsScreen({
             />
 
             <div>
-              <div className="mb-1.5 text-xs text-[#c6c1b8]">Player Torch Flicker</div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">Player Lantern Flicker</div>
               <div className="grid grid-cols-3 gap-2">
                 {(['off', 'subtle', 'natural'] as TorchFlickerMode[]).map((mode) => {
                   const active = settings.torchFlicker === mode;
@@ -803,72 +878,6 @@ export function SettingsScreen({
                 })}
               </div>
             </div>
-
-            <div>
-              <div className="mb-1.5 text-xs text-[#c6c1b8]">On-Screen Touch Joystick &amp; Look</div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'auto', label: 'Auto Detect' },
-                    { id: 'on', label: 'Always On' },
-                    { id: 'off', label: 'Off' },
-                  ] as { id: TouchControlsMode; label: string }[]
-                ).map((item) => {
-                  const active = settings.touchControls === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => updateField('touchControls', item.id)}
-                      className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                        active
-                          ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
-                          : 'border-white/10 bg-[#0e1015] text-[#c6c1b8] hover:border-white/25'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {onOpenHudEditor && (
-              <div className="rounded-xl border border-white/10 bg-[#0e1015] p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium text-[#f2ece1]">
-                      On-Screen Controller Placement
-                    </div>
-                    <div className="text-[11px] text-[#9ca3af]">
-                      {settings.hudLayout.customized
-                        ? 'Custom layout active across lobby and maze.'
-                        : 'Drag and resize joystick, sprint lock, actions, and comms.'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {settings.hudLayout.customized && (
-                      <button
-                        type="button"
-                        onClick={() => updateField('hudLayout', cloneDefaultHudLayout())}
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#151821] px-2.5 py-1.5 text-xs font-medium text-[#c6c1b8] hover:text-white"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>Reset</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={onOpenHudEditor}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#d4a037]/20 border border-[#d4a037]/50 px-3 py-1.5 text-xs font-semibold text-[#f4c55b] hover:bg-[#d4a037]/30"
-                    >
-                      <Move className="h-3.5 w-3.5" />
-                      <span>Edit Layout</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <ToggleRow

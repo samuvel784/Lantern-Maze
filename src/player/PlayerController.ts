@@ -379,11 +379,6 @@ export class PlayerController {
       case 'ArrowDown':
         this.input.lookDown = true;
         break;
-      case 'Escape':
-        if (this.isPointerLocked) {
-          this.releasePointerLock(true);
-        }
-        break;
     }
   };
 
@@ -627,11 +622,6 @@ export class PlayerController {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
 
     const exitDistance = distanceToExit(maze, this.position.x, this.position.z);
-    // At the exit the distance is 0: stop the beacon instead of chiming forever
-    // while the victory screen is up.
-    if (exitDistance > 0.05 && exitDistance < 9.5) {
-      this.audio.playExitProximityChime(Math.min(1, exitDistance / 9.5));
-    }
 
     return {
       exitDistance,

@@ -8,16 +8,10 @@ import type {
   TrailMarkerItem,
   WorldPingItem,
 } from '../../shared/types.ts';
-import { GRAPHICS_PRESETS, PLAYER_COLORS } from '../game/GameConfig.ts';
+import { PLAYER_COLORS } from '../game/GameConfig.ts';
 import type { ShadowDistanceMode } from '../storage/SettingsStorage.ts';
 import type { LabyrinthMaterials } from './Materials.ts';
 import type { StartBoardText } from '../../shared/storyLevels.ts';
-
-interface TorchSpot {
-  x: number;
-  y: number;
-  z: number;
-}
 
 interface WallEntry {
   gx: number;
@@ -136,12 +130,6 @@ export class MazeRenderer {
   private lastShadowGridX = Number.NaN;
   private lastShadowGridZ = Number.NaN;
 
-  private readonly torchPositions: TorchSpot[] = [];
-  private readonly torchDistances: { idx: number; distSq: number }[] = [];
-  private readonly dynamicTorchLights: THREE.PointLight[] = [];
-  private activeTorchLightsCount: number;
-  private readonly torchColorHex: string;
-
   private exitBoardCanvas: HTMLCanvasElement | null = null;
   private exitBoardTexture: THREE.CanvasTexture | null = null;
   private exitBoardLight: THREE.PointLight | null = null;
@@ -159,6 +147,11 @@ export class MazeRenderer {
   private readonly celebrationSparks: FireworkParticle[] = [];
   private celebrationInstanced: THREE.InstancedMesh | null = null;
   private readonly celebrationColorScratch = new THREE.Color();
+  private readonly scratchMat = new THREE.Matrix4();
+  private readonly scratchPos = new THREE.Vector3();
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchScale = new THREE.Vector3();
+  private readonly scratchEuler = new THREE.Euler();
 
   private readonly relicVisuals: RelicVisual[] = [];
   private readonly plateVisuals: PlateVisual[] = [];
@@ -168,28 +161,17 @@ export class MazeRenderer {
   private readonly markerVisuals = new Map<string, THREE.Group>();
   private readonly pingVisuals = new Map<string, PingVisualEntry>();
 
-  private readonly torchFlamesInstanced: THREE.InstancedMesh | null = null;
-  private readonly baseFlameMatrices: THREE.Matrix4[] = [];
-  private readonly scratchMat = new THREE.Matrix4();
-  private readonly scratchPos = new THREE.Vector3();
-  private readonly scratchQuat = new THREE.Quaternion();
-  private readonly scratchScale = new THREE.Vector3();
-  private readonly scratchEuler = new THREE.Euler();
-  private flamesAnimated = true;
-  private lastFlameUpdateElapsed = -1;
-  private lastTorchSortX = Number.NaN;
-  private lastTorchSortZ = Number.NaN;
+  private readonly relicHuntEnabled: boolean;
 
   constructor(
     maze: MazeDefinition,
     materials: LabyrinthMaterials,
     quality: GraphicsQuality,
     shadowDistance: ShadowDistanceMode = 'near',
+    relicHuntEnabled = true,
   ) {
     this.maze = maze;
-    this.torchColorHex = maze.environment.torchColor;
-    this.activeTorchLightsCount = GRAPHICS_PRESETS[quality].maxTorchLights;
-    this.flamesAnimated = GRAPHICS_PRESETS[quality].torchParticles;
+    this.relicHuntEnabled = relicHuntEnabled;
     this.shadowCellRadius = this.resolveShadowRadius(quality, shadowDistance);
     const cs = maze.cellSize;
     const wh = maze.wallHeight;
@@ -295,85 +277,7 @@ export class MazeRenderer {
     this.buildStartBoard(maze, materials);
     this.buildCastleGate(maze, materials);
 
-    // 6. Corridor-facing wall lamps / torches
-    const torchTransforms: { pos: THREE.Vector3; rotY: number }[] = [];
-    for (let gz = 1; gz < maze.height - 1; gz++) {
-      for (let gx = 1; gx < maze.width - 1; gx++) {
-        if (maze.layout[gz][gx] !== 1) continue;
-        if ((gx + gz) % 3 !== 0) continue;
-
-        const wx = gx * cs + cs / 2 - halfW;
-        const wz = gz * cs + cs / 2 - halfH;
-        const faceOffset = cs / 2 + 0.14;
-
-        if (maze.layout[gz][gx + 1] !== 1) {
-          torchTransforms.push({ pos: new THREE.Vector3(wx + faceOffset, 2.25, wz), rotY: Math.PI / 2 });
-        } else if (maze.layout[gz][gx - 1] !== 1) {
-          torchTransforms.push({ pos: new THREE.Vector3(wx - faceOffset, 2.25, wz), rotY: -Math.PI / 2 });
-        } else if (maze.layout[gz + 1][gx] !== 1) {
-          torchTransforms.push({ pos: new THREE.Vector3(wx, 2.25, wz + faceOffset), rotY: 0 });
-        } else if (maze.layout[gz - 1][gx] !== 1) {
-          torchTransforms.push({ pos: new THREE.Vector3(wx, 2.25, wz - faceOffset), rotY: Math.PI });
-        }
-      }
-    }
-
-    if (torchTransforms.length > 0) {
-      const bracketGeo = new THREE.CylinderGeometry(0.06, 0.04, 0.42, 8);
-      const flameGeo = new THREE.ConeGeometry(0.11, 0.28, 7);
-      this.geometries.push(bracketGeo, flameGeo);
-
-      const bracketMesh = new THREE.InstancedMesh(
-        bracketGeo,
-        materials.trimAccent,
-        torchTransforms.length,
-      );
-      const flameMesh = new THREE.InstancedMesh(
-        flameGeo,
-        materials.torchEmber,
-        torchTransforms.length,
-      );
-
-      torchTransforms.forEach((t, idx) => {
-        dummy.position.copy(t.pos);
-        dummy.rotation.set(0.28, t.rotY, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        bracketMesh.setMatrixAt(idx, dummy.matrix);
-
-        dummy.position.set(t.pos.x, t.pos.y + 0.26, t.pos.z);
-        dummy.rotation.set(0, t.rotY, 0);
-        dummy.updateMatrix();
-        flameMesh.setMatrixAt(idx, dummy.matrix);
-        this.baseFlameMatrices.push(dummy.matrix.clone());
-
-        this.torchPositions.push({
-          x: t.pos.x,
-          y: t.pos.y + 0.35,
-          z: t.pos.z,
-        });
-        this.torchDistances.push({ idx, distSq: 0 });
-      });
-
-      bracketMesh.instanceMatrix.needsUpdate = true;
-      bracketMesh.computeBoundingSphere();
-      flameMesh.instanceMatrix.needsUpdate = true;
-      flameMesh.computeBoundingSphere();
-      this.group.add(bracketMesh);
-      this.group.add(flameMesh);
-      this.torchFlamesInstanced = flameMesh;
-    }
-
-    // Pool of dynamic torch PointLights reassigned to nearest torches each frame
-    const maxLights = GRAPHICS_PRESETS[quality].maxTorchLights;
-    for (let i = 0; i < maxLights; i++) {
-      const light = new THREE.PointLight(maze.environment.torchColor, 2.1, 13, 1.6);
-      light.position.set(0, -50, 0);
-      this.dynamicTorchLights.push(light);
-      this.group.add(light);
-    }
-
-    // 7. Landmark Checkpoint Braziers / Beacons
+    // 6. Landmark Checkpoint Braziers / Beacons
     if (maze.checkpoints && maze.checkpoints.length > 0) {
       this.addLandmarks(maze.checkpoints, maze, materials);
     }
@@ -479,8 +383,7 @@ export class MazeRenderer {
   ): void {
     const pedGeo = new THREE.CylinderGeometry(0.3, 0.4, 0.68, 10);
     const bowlGeo = new THREE.CylinderGeometry(0.42, 0.24, 0.22, 12);
-    const emberGeo = new THREE.SphereGeometry(0.2, 10, 8);
-    this.geometries.push(pedGeo, bowlGeo, emberGeo);
+    this.geometries.push(pedGeo, bowlGeo);
 
     for (const cp of coords) {
       const w = gridToWorld(maze, cp, 0);
@@ -493,10 +396,8 @@ export class MazeRenderer {
       const bowl = new THREE.Mesh(bowlGeo, materials.trimAccent);
       bowl.position.y = 0.78;
       bowl.receiveShadow = true;
-      const ember = new THREE.Mesh(emberGeo, materials.torchEmber);
-      ember.position.y = 0.92;
 
-      brazier.add(ped, bowl, ember);
+      brazier.add(ped, bowl);
       this.group.add(brazier);
     }
   }
@@ -517,14 +418,6 @@ export class MazeRenderer {
     patio.receiveShadow = true;
     this.group.add(patio);
 
-    this.torchPositions.push(
-      { x: gateWorld.x - cs * 0.75, y: 1.55, z: gateWorld.z - cs * 0.75 },
-      { x: gateWorld.x + cs * 0.75, y: 1.55, z: gateWorld.z - cs * 0.75 },
-    );
-    this.torchDistances.push(
-      { idx: this.torchPositions.length - 2, distSq: 0 },
-      { idx: this.torchPositions.length - 1, distSq: 0 },
-    );
     this.addLandmarks(
       [
         { x: maze.entranceGate.x - 1, z: -1 },
@@ -609,27 +502,6 @@ export class MazeRenderer {
       this.shadowCellRadius = nextRadius;
       this.lastShadowGridX = Number.NaN;
       this.lastShadowGridZ = Number.NaN;
-    }
-
-    const nextLights = GRAPHICS_PRESETS[quality].maxTorchLights;
-    this.activeTorchLightsCount = nextLights;
-    this.flamesAnimated = GRAPHICS_PRESETS[quality].torchParticles;
-    this.lastTorchSortX = Number.NaN;
-    this.lastTorchSortZ = Number.NaN;
-    // Actually remove surplus lights: keeping zero-intensity lights in the scene
-    // still makes three.js compile and evaluate every one of them.
-    while (this.dynamicTorchLights.length > nextLights) {
-      const light = this.dynamicTorchLights.pop();
-      if (light) {
-        this.group.remove(light);
-        light.dispose();
-      }
-    }
-    while (this.dynamicTorchLights.length < nextLights) {
-      const light = new THREE.PointLight(this.torchColorHex, 0, 13, 1.6);
-      light.position.set(0, -50, 0);
-      this.dynamicTorchLights.push(light);
-      this.group.add(light);
     }
   }
 
@@ -1114,8 +986,8 @@ export class MazeRenderer {
     const cs = maze.cellSize;
     const wh = maze.wallHeight;
 
-    // 1. Key Relics
-    if (maze.relics && maze.relics.length > 0) {
+    // 1. Key Relics (only when Relic Hunt is selected; never spawn otherwise)
+    if (this.relicHuntEnabled && maze.relics && maze.relics.length > 0) {
       const pedGeo = new THREE.CylinderGeometry(0.28, 0.36, 0.42, 12);
       const coreGeo = new THREE.OctahedronGeometry(0.26, 0);
       const ringGeo = new THREE.TorusGeometry(0.36, 0.032, 8, 24);
@@ -1219,6 +1091,8 @@ export class MazeRenderer {
       this.geometries.push(barGeo, crossGeo);
 
       for (const gate of maze.gates) {
+        // Relic-sealed exit gate is a Relic Hunt mechanic: never spawn it when the rule is off.
+        if (gate.kind === 'relic_exit' && !this.relicHuntEnabled) continue;
         const w = gridToWorld(maze, gate.coord, 0);
         const horizontalCorridor =
           gate.coord.x > 0 &&
@@ -1561,54 +1435,6 @@ export class MazeRenderer {
       pv.ring.scale.set(pulse, pulse, pulse);
     }
 
-    if (
-      this.flamesAnimated &&
-      this.torchFlamesInstanced &&
-      this.baseFlameMatrices.length > 0 &&
-      (this.lastFlameUpdateElapsed < 0 || elapsedTime - this.lastFlameUpdateElapsed >= 0.04)
-    ) {
-      this.lastFlameUpdateElapsed = elapsedTime;
-      for (let i = 0; i < this.baseFlameMatrices.length; i++) {
-        this.baseFlameMatrices[i].decompose(this.scratchPos, this.scratchQuat, this.scratchScale);
-        const f = 0.88 + Math.sin(elapsedTime * 11 + i * 2.1) * 0.14;
-        this.scratchScale.set(1, Math.max(0.1, f), 1);
-        this.scratchMat.compose(this.scratchPos, this.scratchQuat, this.scratchScale);
-        this.torchFlamesInstanced.setMatrixAt(i, this.scratchMat);
-      }
-      this.torchFlamesInstanced.instanceMatrix.needsUpdate = true;
-    }
-
-    if (this.dynamicTorchLights.length > 0 && this.torchPositions.length > 0) {
-      const movedSq =
-        Number.isNaN(this.lastTorchSortX) || Number.isNaN(this.lastTorchSortZ)
-          ? Number.POSITIVE_INFINITY
-          : (playerX - this.lastTorchSortX) ** 2 + (playerZ - this.lastTorchSortZ) ** 2;
-
-      if (movedSq > 0.12) {
-        this.lastTorchSortX = playerX;
-        this.lastTorchSortZ = playerZ;
-        for (let i = 0; i < this.torchPositions.length; i++) {
-          const t = this.torchPositions[i];
-          const dx = t.x - playerX;
-          const dz = t.z - playerZ;
-          this.torchDistances[i].idx = i;
-          this.torchDistances[i].distSq = dx * dx + dz * dz;
-        }
-        this.torchDistances.sort((a, b) => a.distSq - b.distSq);
-      }
-
-      for (let i = 0; i < this.dynamicTorchLights.length; i++) {
-        const light = this.dynamicTorchLights[i];
-        const entry = this.torchDistances[i];
-        if (i < this.activeTorchLightsCount && entry && entry.distSq < 28 * 28) {
-          const spot = this.torchPositions[entry.idx];
-          light.position.set(spot.x, spot.y, spot.z);
-          light.intensity = 2.0 + Math.sin(elapsedTime * 8.5 + i * 1.7) * 0.24;
-        } else {
-          light.intensity = 0;
-        }
-      }
-    }
   }
 
   dispose(): void {

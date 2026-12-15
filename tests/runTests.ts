@@ -111,6 +111,8 @@ import {
 import {
   applyWeeklyCompletion,
   isPreviousIsoWeek,
+  loadProceduralCompletions,
+  recordProceduralCompletion,
   type WeeklyChallengeRecord,
 } from '../src/storage/ChallengeStorage.ts';
 import { computeUnlocks } from '../src/storage/UnlockStorage.ts';
@@ -127,6 +129,7 @@ import {
   LANTERN_COLOR_PRESETS,
   LANTERN_DEFAULT_VALUES,
   QUICK_CHAT_PHRASE_OPTIONS,
+  SETTINGS_STORAGE_KEY,
   SOUND_PRESETS,
   formatMacroKeyLabel,
   getFootstepSoundOption,
@@ -817,6 +820,9 @@ async function run(): Promise<void> {
       const c2KickStatePromise = new Promise<MatchRoomSnapshot>((resolve) =>
         c2.once('match:state', resolve),
       );
+      const c2KickNoticePromise = new Promise<{ matchId: string; text: string }>((resolve) =>
+        c2.once('lobby:notice', resolve),
+      );
       await new Promise<void>((resolve) =>
         c1.emit('lobby:kickPlayer', { targetPlayerId: c3.id! }, (res) => {
           assert.equal(res?.ok, true);
@@ -828,6 +834,9 @@ async function run(): Promise<void> {
       assert.ok(kickedNotice.reason.toLowerCase().includes('host'));
       const updatedAfterKick = await c2KickStatePromise;
       assert.equal(updatedAfterKick.players.some((p) => p.id === c3.id), false);
+      const kickRoomNotice = await c2KickNoticePromise;
+      assert.equal(kickRoomNotice.text, 'PlayerOne kicked PlayerThree');
+      assert.equal(kickRoomNotice.matchId, updatedAfterKick.matchId);
 
       await new Promise<void>((resolve) =>
         c3.emit('chat:send', { text: 'Should be blocked' }, (res) => {
@@ -1939,13 +1948,13 @@ async function run(): Promise<void> {
   await test('Quick-Ref keyword search filters controls accurately and page history navigates Back cleanly', () => {
     const allItems = QUICK_REF_CONTROL_GROUPS.flatMap((g) => g.items);
     assert.ok(allItems.length >= 12);
-    assert.equal(matchesQuickRefQuery('', 'Flashlight ON / OFF (16m)', 'F'), true);
+    assert.equal(matchesQuickRefQuery('', 'Lantern Light: Off → Wide 16m → Focused 30m', 'G'), true);
 
-    const flashlightMatches = allItems.filter((item) =>
+    const lanternMatches = allItems.filter((item) =>
       matchesQuickRefQuery('16m lantern', item.label, item.keyLabel, item.keywords),
     );
-    assert.ok(flashlightMatches.some((i) => i.id === 'flashlight-toggle'));
-    assert.equal(flashlightMatches.some((i) => i.id === 'walk-strafe'), false);
+    assert.ok(lanternMatches.some((i) => i.id === 'lantern-cycle'));
+    assert.equal(lanternMatches.some((i) => i.id === 'walk-strafe'), false);
 
     const sprintMatches = allItems.filter((item) =>
       matchesQuickRefQuery('shift', item.label, item.keyLabel, item.keywords),
@@ -2240,6 +2249,41 @@ async function run(): Promise<void> {
     const later = getWeeklyMazeParams(new Date('2027-01-11T10:00:00Z'));
     record = applyWeeklyCompletion(record, later.weeklyWeekKey!, 60_000).record;
     assert.equal(record.streak, 1);
+  });
+
+  await test('Procedural Daily/Weekly completions persist locally and stay deduped', () => {
+    const storage = createMemoryStorage();
+    assert.deepEqual(loadProceduralCompletions(storage), []);
+
+    const first = recordProceduralCompletion('daily_20261215', storage);
+    assert.deepEqual(first, ['daily_20261215']);
+    const second = recordProceduralCompletion('weekly_2026W51', storage);
+    assert.deepEqual(second, ['daily_20261215', 'weekly_2026W51']);
+
+    // Replaying an already completed run does not duplicate it.
+    const repeated = recordProceduralCompletion('daily_20261215', storage);
+    assert.deepEqual(repeated, ['daily_20261215', 'weekly_2026W51']);
+
+    // A corrupt store fails closed instead of losing the rest of the game.
+    storage.setItem('labyrinth_procedural_completions_v1', '{broken');
+    assert.deepEqual(loadProceduralCompletions(storage), []);
+  });
+
+  await test('Device Mode defaults to Mobile and migrates old touch-control values', () => {
+    assert.equal(DEFAULT_SETTINGS.touchControls, 'mobile');
+    const storage = createMemoryStorage();
+    const cases: [string, 'mobile' | 'pc'][] = [
+      ['off', 'pc'],
+      ['auto', 'mobile'],
+      ['on', 'mobile'],
+      ['mobile', 'mobile'],
+      ['pc', 'pc'],
+      ['unexpected', 'mobile'],
+    ];
+    for (const [saved, expected] of cases) {
+      storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ touchControls: saved }));
+      assert.equal(loadSettings(storage).touchControls, expected, `migrate "${saved}"`);
+    }
   });
 
   await test('Ghost challenge codes round-trip and reject tampered input', async () => {

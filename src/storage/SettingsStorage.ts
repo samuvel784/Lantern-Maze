@@ -9,7 +9,8 @@ import type {
 
 export type SprintMode = 'hold' | 'toggle';
 export type TorchFlickerMode = 'off' | 'subtle' | 'natural';
-export type TouchControlsMode = 'auto' | 'on' | 'off';
+/** Device mode: Mobile always shows on-screen controllers; PC/Laptop hides them for keyboard & mouse. */
+export type TouchControlsMode = 'mobile' | 'pc';
 export type ResolutionScale = 0.65 | 0.8 | 1.0 | 1.25;
 export type TargetFps = 30 | 60 | 0; // 0 = Native
 export type ShadowDistanceMode = 'off' | 'near' | 'wide';
@@ -385,7 +386,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   invertY: false,
   sprintMode: 'hold',
   headBob: true,
-  touchControls: 'auto',
+  touchControls: 'mobile',
   showCompass: true,
   showFps: false,
   autoFullscreen: true,
@@ -675,11 +676,11 @@ export function loadSettings(
           : DEFAULT_SETTINGS.sprintMode,
       headBob: typeof parsed.headBob === 'boolean' ? parsed.headBob : DEFAULT_SETTINGS.headBob,
       touchControls:
-        parsed.touchControls === 'auto' ||
-        parsed.touchControls === 'on' ||
-        parsed.touchControls === 'off'
+        parsed.touchControls === 'mobile' || parsed.touchControls === 'pc'
           ? parsed.touchControls
-          : DEFAULT_SETTINGS.touchControls,
+          : parsed.touchControls === 'off'
+            ? 'pc'
+            : DEFAULT_SETTINGS.touchControls,
       showCompass:
         typeof parsed.showCompass === 'boolean' ? parsed.showCompass : DEFAULT_SETTINGS.showCompass,
       showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : DEFAULT_SETTINGS.showFps,

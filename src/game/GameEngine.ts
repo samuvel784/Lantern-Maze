@@ -97,7 +97,6 @@ export interface GameEngineCallbacks {
   /** Optional spectator state for players who already finished (multiplayer only). */
   onSpectateChange?: (spectating: boolean, targetName: string | null) => void;
   onSoloVictory: (elapsedMs: number, summary?: SoloVictorySummary) => void;
-  onExitProximityChange: (nearExit: boolean, distanceMeters: number) => void;
   onContextLost: (lost: boolean) => void;
   onFpsUpdate?: (fps: number) => void;
   onTorchStateChange?: (enabled: boolean) => void;
@@ -180,6 +179,9 @@ export class GameEngine {
   private readonly remoteStepStates = new Map<string, ReturnType<ExplorerAvatar['update']>>();
   /** Packed `x * 1000 + z` of every cell walked through this run, for the post-finish recap map. */
   private readonly exploredCells = new Set<number>();
+  /** Per-squad-member explored cells, keyed by player id (never includes unseen cells). */
+  private readonly remoteExploredCells = new Map<string, Set<number>>();
+  private localPlayerId = 'local';
   private readonly remoteYPositions = new Map<string, number>();
   private readonly remoteFootprintDist = new Map<string, number>();
   private readonly dioramaAvatars = new Map<string, ExplorerAvatar>();
@@ -210,9 +212,9 @@ export class GameEngine {
   private frameId = 0;
   private frameTimeoutId = 0;
   private disposed = false;
-  private lastNearExit = false;
   private actionKeysSuppressed = false;
-  private lockedExitHintCooldown = 0;
+  /** Relic rule the current MazeRenderer visuals were built with. */
+  private renderedRelicHunt = false;
 
   // Lobby 3D diorama turntable orbit state + studio front key light
   private dioramaOrbitYaw = 0;
@@ -515,10 +517,11 @@ export class GameEngine {
     ) {
       return;
     }
-    if (e.code === 'KeyF') {
-      this.toggleTorch();
-    } else if (e.code === 'KeyG') {
+    if (e.code === 'KeyG') {
       this.toggleLanternMode();
+    } else if (e.code === 'KeyP') {
+      // Dedicated mouse-look release key; Esc stays reserved for fullscreen.
+      this.playerController.releasePointerLock(true);
     } else if (e.code === 'KeyQ') {
       this.deployTrailMarker();
     } else if (e.code === 'KeyV') {
@@ -559,16 +562,24 @@ export class GameEngine {
     this.emitTorchState(true);
   }
 
+  /** One control cycles Off -> Wide -> Focused Beam -> Off. */
   toggleLanternMode(): void {
     if ((this.mode !== 'solo' && this.mode !== 'multiplayer') || this.paused) return;
-    this.lanternMode = this.lanternMode === 'wide' ? 'spot' : 'wide';
     if (!this.torchEnabled) {
       this.torchEnabled = true;
+      this.lanternMode = 'wide';
       this.audio.setTorchActive(true);
+      this.audio.playTorchToggle(true);
+      this.emitTorchState(true);
+    } else if (this.lanternMode === 'wide') {
+      this.lanternMode = 'spot';
+      this.audio.playLanternModeSwitch(this.lanternMode);
+    } else {
+      this.torchEnabled = false;
+      this.audio.setTorchActive(false);
+      this.audio.playTorchToggle(false);
       this.emitTorchState(true);
     }
-    this.audio.playTorchToggle(true);
-    this.audio.playLanternModeSwitch(this.lanternMode);
     this.callbacks.onLanternModeChange?.(this.lanternMode);
   }
 
@@ -827,7 +838,9 @@ export class GameEngine {
     this.activeMaze = maze;
     this.activeQuality = quality;
     this.activeRules = { ...rules };
+    this.renderedRelicHunt = rules.relicHunt;
     this.exploredCells.clear();
+    this.remoteExploredCells.clear();
     this.trackExploredCell(this.playerController.position.x, this.playerController.position.z);
     const entranceWorld = gridToWorld(maze, maze.entranceGate, 0);
     this.entranceGateWorld.set(entranceWorld.x, 0, entranceWorld.z);
@@ -838,7 +851,13 @@ export class GameEngine {
     this.materials = createLabyrinthMaterials(this.sceneManager.renderer, maze, quality);
     this.materials.setWetness(effectiveWeather === 'rain' || effectiveWeather === 'storm');
 
-    this.mazeRenderer = new MazeRenderer(maze, this.materials, quality, this.shadowDistance);
+    this.mazeRenderer = new MazeRenderer(
+      maze,
+      this.materials,
+      quality,
+      this.shadowDistance,
+      this.activeRules.relicHunt,
+    );
     this.mazeRenderer.onCastleGateOpening = () => this.audio.playGateUnlock();
     this.sceneManager.scene.add(this.mazeRenderer.group);
     this.refreshStartBoard();
@@ -896,7 +915,11 @@ export class GameEngine {
       );
     }
 
-    if (mazeChanged || this.activeQuality !== quality) {
+    if (
+      mazeChanged ||
+      this.activeQuality !== quality ||
+      this.renderedRelicHunt !== rules.relicHunt
+    ) {
       this.loadMazeScene(maze, quality, rules);
     } else {
       this.setAtmosphereRules(rules);
@@ -947,7 +970,7 @@ export class GameEngine {
       !atmosphereSeed &&
       this.activeRules.timeOfDay === rules.timeOfDay &&
       this.activeRules.weatherOverride === rules.weatherOverride &&
-      this.activeRules.relicHunt === rules.relicHunt &&
+      this.renderedRelicHunt === rules.relicHunt &&
       this.activeRules.ghostEnabled === rules.ghostEnabled
     ) {
       this.syncLobbyDioramaSquad(squadPlayers, localName, localColorIndex, localCharacterId);
@@ -962,7 +985,11 @@ export class GameEngine {
       );
     }
 
-    if (mazeChanged || this.activeQuality !== quality) {
+    if (
+      mazeChanged ||
+      this.activeQuality !== quality ||
+      this.renderedRelicHunt !== rules.relicHunt
+    ) {
       this.loadMazeScene(maze, quality, rules);
     } else {
       this.setAtmosphereRules(rules, atmosphereSeed);
@@ -1388,7 +1415,12 @@ export class GameEngine {
         rules.weatherOverride === 'random',
       );
     }
-    if (!this.activeMaze || this.activeMaze.id !== opts.maze.id || this.activeQuality !== opts.quality) {
+    if (
+      !this.activeMaze ||
+      this.activeMaze.id !== opts.maze.id ||
+      this.activeQuality !== opts.quality ||
+      this.renderedRelicHunt !== rules.relicHunt
+    ) {
       this.loadMazeScene(opts.maze, opts.quality, rules);
     } else {
       this.setAtmosphereRules(rules, opts.atmosphereSeed);
@@ -1445,8 +1477,8 @@ export class GameEngine {
     this.startGateSealed = false;
     this.localDisplayName = opts.localDisplayName?.trim() || 'Explorer';
     this.localColorIndex = opts.localColorIndex ?? 0;
+    this.localPlayerId = opts.localPlayerId ?? (opts.isSolo ? 'local' : '');
     this.mazeRenderer?.stopCelebration();
-    this.lastNearExit = false;
     this.matchStartTime = performance.now();
     if (opts.isSolo) this.beginGateIntro(GATE_INTRO_MS);
     this.soloPausedAccumulatedMs = 0;
@@ -2043,6 +2075,7 @@ export class GameEngine {
     for (const p of players) {
       if (p.id === localPlayerId || !p.connected) continue; // players who left have no avatar any more
       activeIds.add(p.id);
+      this.trackExploredCellFor(p.id, p.position.x, p.position.z);
       this.remoteYPositions.set(
         p.id,
         Number.isFinite(p.position.y) ? p.position.y : PLAYER_EYE_HEIGHT,
@@ -2077,6 +2110,7 @@ export class GameEngine {
     moving: boolean;
     sprinting: boolean;
   }): void {
+    this.trackExploredCellFor(payload.playerId, payload.position.x, payload.position.z);
     const avatar = this.remoteAvatars.get(payload.playerId);
     if (!avatar) return;
     this.remoteYPositions.set(
@@ -2194,7 +2228,7 @@ export class GameEngine {
     const inRun = this.mode === 'solo' || this.mode === 'multiplayer';
     if (inRun && !this.paused) {
       if (edge(0)) this.activateNearestSwitch(); // A
-      if (edge(1)) this.toggleTorch(); // B
+      if (edge(1)) this.toggleLanternMode(); // B
       if (edge(2)) this.deployTrailMarker(); // X
       if (edge(3)) this.sendCenterPing(); // Y
       if (edge(12)) this.toggleLanternMode(); // D-pad up
@@ -2797,37 +2831,6 @@ export class GameEngine {
             surface,
           });
 
-          const nearExit = move.exitDistance < 7.5;
-          if (nearExit !== this.lastNearExit) {
-            this.lastNearExit = nearExit;
-            if (nearExit) {
-              this.audio.playExitDiscovered();
-            }
-          }
-          this.callbacks.onExitProximityChange(nearExit, move.exitDistance);
-
-          // Hint if approaching sealed exit gate while relics remain
-          if (
-            this.activeRules.relicHunt &&
-            !this.localWorldState.exitUnlocked &&
-            nowMs > this.lockedExitHintCooldown
-          ) {
-            const gateW = gridToWorld(this.activeMaze, this.activeMaze.exitGate, 0);
-            if (
-              Math.hypot(
-                gateW.x - this.playerController.position.x,
-                gateW.z - this.playerController.position.z,
-              ) < 3.4
-            ) {
-              this.lockedExitHintCooldown = nowMs + 4000;
-              const req = this.activeMaze.relics?.length ?? 0;
-              const got = this.localWorldState.collectedRelicIds.length;
-              this.callbacks.onHudHint?.(
-                `Exit Sealed — Gather Relics (${got}/${req})`,
-              );
-            }
-          }
-
           const targetFov = this.playerController.isSprinting ? this.baseFov + 4 : this.baseFov;
           if (Math.abs(this.smoothedBaseFov - targetFov) > 0.02) {
             this.smoothedBaseFov = THREE.MathUtils.lerp(
@@ -2861,7 +2864,11 @@ export class GameEngine {
               this.playerController.position.z,
               (name, timeMs) => this.callbacks.onRivalFinished?.(name, timeMs),
             );
-            if (soloElapsed >= this.nextGhostSampleAtMs && this.ghostSamples.length < 7200) {
+            if (
+              this.activeRules.ghostEnabled &&
+              soloElapsed >= this.nextGhostSampleAtMs &&
+              this.ghostSamples.length < 7200
+            ) {
               this.nextGhostSampleAtMs = soloElapsed + 100;
               this.ghostSamples.push({
                 t: Math.round(soloElapsed),
@@ -2907,23 +2914,27 @@ export class GameEngine {
             const finalMs = this.getActiveSoloElapsedMs();
             this.soloCompleted = true;
             this.soloFinishedElapsedMs = finalMs;
-            this.ghostSamples.push({
-              t: Math.round(finalMs),
-              x: Number(this.playerController.position.x.toFixed(2)),
-              z: Number(this.playerController.position.z.toFixed(2)),
-              yaw: Number(this.playerController.yaw.toFixed(3)),
-              moving: false,
-              sprinting: false,
-            });
             const medal = evaluateMedal(finalMs, this.activeMaze.parTimesMs);
-            const saveRes = saveGhostTraceIfPersonalBest(
-              this.activeMaze.id,
-              this.activeRules.relicHunt,
-              finalMs,
-              medal,
-              this.ghostSamples,
-              { ...this.splitTimesMap },
-            );
+            const saveRes = this.activeRules.ghostEnabled
+              ? (() => {
+                  this.ghostSamples.push({
+                    t: Math.round(finalMs),
+                    x: Number(this.playerController.position.x.toFixed(2)),
+                    z: Number(this.playerController.position.z.toFixed(2)),
+                    yaw: Number(this.playerController.yaw.toFixed(3)),
+                    moving: false,
+                    sprinting: false,
+                  });
+                  return saveGhostTraceIfPersonalBest(
+                    this.activeMaze.id,
+                    this.activeRules.relicHunt,
+                    finalMs,
+                    medal,
+                    this.ghostSamples,
+                    { ...this.splitTimesMap },
+                  );
+                })()
+              : { saved: false };
             this.syncExitLeaderboard([
               {
                 displayName: this.localDisplayName,
@@ -3207,6 +3218,20 @@ export class GameEngine {
     this.exploredCells.add(cell.x * 1000 + cell.z);
   }
 
+  private trackExploredCellFor(playerId: string, x: number, z: number): void {
+    if (!playerId || playerId === this.localPlayerId) return;
+    const maze = this.activeMaze;
+    if (!maze) return;
+    const cell = worldToGrid(maze, x, z);
+    if (cell.x < 0 || cell.z < 0 || cell.x >= maze.width || cell.z >= maze.height) return;
+    let cells = this.remoteExploredCells.get(playerId);
+    if (!cells) {
+      cells = new Set<number>();
+      this.remoteExploredCells.set(playerId, cells);
+    }
+    cells.add(cell.x * 1000 + cell.z);
+  }
+
   /** Explored route for the post-finish recap (never includes unseen cells). */
   getRecapData(): RunRecap | null {
     if (!this.activeMaze) return null;
@@ -3217,14 +3242,22 @@ export class GameEngine {
     };
   }
 
-  /** Renders one frame and snapshots it for Photo Mode. Returns null if WebGL refuses. */
-  capturePhoto(): string | null {
-    try {
-      this.sceneManager.render();
-      return this.sceneManager.renderer.domElement.toDataURL('image/png');
-    } catch {
-      return null;
+  /** Every squad member's own explored route, keyed by player id. */
+  getSquadRecapData(): Record<string, RunRecap> {
+    if (!this.activeMaze) return {};
+    const { width, height } = this.activeMaze;
+    const result: Record<string, RunRecap> = {};
+    if (this.localPlayerId) {
+      result[this.localPlayerId] = {
+        width,
+        height,
+        explored: Array.from(this.exploredCells),
+      };
     }
+    for (const [playerId, cells] of this.remoteExploredCells) {
+      result[playerId] = { width, height, explored: Array.from(cells) };
+    }
+    return result;
   }
 
   dispose(): void {

@@ -64,11 +64,19 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
 
   function leaveCurrentRoom(socket: TypedSocket): void {
     const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
+    const prevSnapshot = prevMatchId ? matchManager.getMatchSnapshot(prevMatchId) : undefined;
+    const leavingName = prevSnapshot?.players.find((p) => p.id === socket.id)?.displayName;
     if (prevMatchId) {
       socket.leave(prevMatchId);
     }
     const result = matchManager.leaveMatch(socket.id);
     if (result && !result.cleanedUp && result.snapshot) {
+      if (leavingName) {
+        io.to(result.matchId).emit('lobby:notice', {
+          matchId: result.matchId,
+          text: `${leavingName} left the room`,
+        });
+      }
       io.to(result.matchId).emit('match:state', result.snapshot);
       if (result.victorySnapshot) {
         io.to(result.matchId).emit('match:victory', result.victorySnapshot);
@@ -130,6 +138,9 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
       }
 
       const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
+      const prevSnap =
+        prevMatchId ? matchManager.getMatchSnapshot(prevMatchId) : undefined;
+      const prevName = prevSnap?.players.find((p) => p.id === socket.id)?.displayName;
       const res = matchManager.joinPrivateMatch(
         socket.id,
         payload.roomCode,
@@ -145,9 +156,15 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
       if (res.ok && res.data) {
         if (prevMatchId && prevMatchId !== res.data.matchId) {
           socket.leave(prevMatchId);
-          const prevSnap = matchManager.getMatchSnapshot(prevMatchId);
-          if (prevSnap) {
-            io.to(prevMatchId).emit('match:state', prevSnap);
+          const postSnap = matchManager.getMatchSnapshot(prevMatchId);
+          if (prevName && postSnap) {
+            io.to(prevMatchId).emit('lobby:notice', {
+              matchId: prevMatchId,
+              text: `${prevName} left the room`,
+            });
+          }
+          if (postSnap) {
+            io.to(prevMatchId).emit('match:state', postSnap);
           }
         }
         socket.join(res.data.matchId);
@@ -280,6 +297,10 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         });
       }
 
+      io.to(res.data.matchId).emit('lobby:notice', {
+        matchId: res.data.matchId,
+        text: `${res.data.hostName} kicked ${res.data.kickedPlayerName}`,
+      });
       io.to(res.data.matchId).emit('match:state', res.data.snapshot);
       if (res.data.victorySnapshot) {
         io.to(res.data.matchId).emit('match:victory', res.data.victorySnapshot);

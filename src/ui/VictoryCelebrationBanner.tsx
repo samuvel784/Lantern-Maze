@@ -10,8 +10,6 @@ interface VictoryCelebrationBannerProps {
   winnerName: string;
   players: PlayerState[];
   medal?: MedalTier;
-  secondsRemaining: number;
-  totalSeconds: number;
   onContinue: () => void;
 }
 
@@ -21,11 +19,8 @@ export function VictoryCelebrationBanner({
   winnerName,
   players,
   medal,
-  secondsRemaining,
-  totalSeconds,
   onContinue,
 }: VictoryCelebrationBannerProps) {
-  const pct = Math.max(0, Math.min(100, (secondsRemaining / totalSeconds) * 100));
   const sortedFinishers = [...players]
     .filter((p) => p.reachedExit)
     .sort((a, b) => (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0));
@@ -99,33 +94,16 @@ export function VictoryCelebrationBanner({
         </div>
       </div>
 
-      {/* Bottom Countdown & Optional Continue Button */}
-      <div className="pointer-events-auto relative z-10 flex flex-col items-center gap-2 px-4">
-        <div className="flex items-center gap-3 rounded-xl border border-[#d4a037]/50 bg-[#0e1015]/92 px-4 py-2.5 shadow-2xl">
-          <div className="flex flex-col">
-            <span className="text-[11px] font-medium text-[#e5dec9]">
-              Celebrating outside · Results in{' '}
-              <span className="font-mono-tabular font-bold text-[#f4c55b]">
-                {secondsRemaining}s
-              </span>
-            </span>
-            <div className="mt-1.5 h-1.5 w-44 sm:w-56 overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-[#b88628] via-[#f4c55b] to-[#4ad295] transition-all duration-300"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onContinue}
-            className="flex items-center gap-1.5 rounded-lg bg-[#d4a037] px-4 py-2 text-xs sm:text-sm font-bold text-[#0e1014] shadow-lg hover:bg-[#e2b046] active:scale-95"
-          >
-            <span>Continue</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
+      {/* Continue Button anchored to the bottom-right corner (no timer shown) */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-end p-3 sm:p-6">
+        <button
+          type="button"
+          onClick={onContinue}
+          className="pointer-events-auto flex items-center gap-1.5 rounded-lg bg-[#d4a037] px-5 py-2.5 text-sm font-bold text-[#0e1014] shadow-lg hover:bg-[#e2b046] active:scale-95"
+        >
+          <span>Continue</span>
+          <ArrowRight className="h-4 w-4" />
+        </button>
       </div>
     </div>
   );

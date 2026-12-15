@@ -43,11 +43,17 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
         keywords: 'arrow keys camera turn pitch look',
       },
       {
-        id: 'escape-cursor',
-        label: 'Free Cursor (UI / Bag)',
-        keyLabel: 'ESC',
+        id: 'release-mouse',
+        label: 'Release Mouse Look',
+        keyLabel: 'P',
         accent: 'ember',
-        keywords: 'escape unlock pointer mouse bag handbook settings audio',
+        keywords: 'pointer unlock cursor free mouse look bag handbook settings audio',
+      },
+      {
+        id: 'exit-fullscreen',
+        label: 'Exit Fullscreen',
+        keyLabel: 'ESC',
+        keywords: 'escape fullscreen window browser exit',
       },
     ],
   },
@@ -56,17 +62,11 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
     title: 'Equipment & Interactions',
     items: [
       {
-        id: 'flashlight-toggle',
-        label: 'Flashlight ON / OFF (16m)',
-        keyLabel: 'F',
-        accent: 'gold',
-        keywords: 'torch light lantern dark visibility 16 meters',
-      },
-      {
-        id: 'beam-mode',
-        label: 'Beam Mode (16m / 30m)',
+        id: 'lantern-cycle',
+        label: 'Lantern Light: Off → Wide 16m → Focused 30m',
         keyLabel: 'G',
-        keywords: 'wide flood spot narrow beam lantern',
+        accent: 'gold',
+        keywords: 'torch light lantern dark visibility beam mode 16 30 meters wide flood spot off',
       },
       {
         id: 'chalk-flare',

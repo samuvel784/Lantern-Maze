@@ -65,8 +65,6 @@ interface GameHUDProps {
   localPlayerId: string;
   pointerLocked: boolean;
   pointerLockFallback: boolean;
-  nearExit: boolean;
-  exitDistanceMeters: number;
   messages: ChatMessage[];
   chatError: string | null;
   voiceStatus: VoiceStatusSnapshot;
@@ -104,7 +102,6 @@ interface GameHUDProps {
   onVirtualJoystick: (x: number, y: number) => void;
   onTouchLook: (dx: number, dy: number) => void;
   onTouchSprint: (active: boolean) => void;
-  onToggleTorch: () => void;
   onToggleLanternMode: () => void;
   onDeployMarker: () => void;
   onEmote?: (kind: EmoteKind) => void;
@@ -152,8 +149,6 @@ export function GameHUD({
   localPlayerId,
   pointerLocked,
   pointerLockFallback,
-  nearExit,
-  exitDistanceMeters,
   messages,
   chatError,
   voiceStatus,
@@ -183,7 +178,6 @@ export function GameHUD({
   onVirtualJoystick,
   onTouchLook,
   onTouchSprint,
-  onToggleTorch,
   onToggleLanternMode,
   onDeployMarker,
   onEmote,
@@ -215,7 +209,6 @@ export function GameHUD({
   const [chatOpen, setChatOpen] = useState(false);
   const [calloutWheelOpen, setCalloutWheelOpen] = useState(false);
   const [draft, setDraft] = useState('');
-  const [isTouchDevice, setIsTouchDevice] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -234,22 +227,7 @@ export function GameHUD({
     }, 30);
   };
 
-  useEffect(() => {
-    const checkTouch = () => {
-      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-      const anyCoarse = window.matchMedia?.('(any-pointer: coarse)').matches ?? false;
-      setIsTouchDevice(
-        coarse || (anyCoarse && ('ontouchstart' in window || navigator.maxTouchPoints > 0)),
-      );
-    };
-    checkTouch();
-    const mq = window.matchMedia?.('(pointer: coarse)');
-    mq?.addEventListener?.('change', checkTouch);
-    return () => mq?.removeEventListener?.('change', checkTouch);
-  }, []);
-
-  const touchActive =
-    touchControlsMode === 'on' || (touchControlsMode === 'auto' && isTouchDevice);
+  const touchActive = touchControlsMode === 'mobile';
   const joystickVisible = touchActive;
   const customLayout = hudLayout?.customized ? hudLayout : null;
   const localMatchPlayer = !isSolo ? players.find((p) => p.id === localPlayerId) : undefined;
@@ -743,6 +721,8 @@ export function GameHUD({
             </div>
   ) : null;
 
+  if (celebrating) return null;
+
   return (
     <div className="safe-area-hud pointer-events-none absolute inset-0 z-20 flex flex-col justify-between select-none">
       {royale && !isSolo && <RoyaleBanner players={players} deadlineAt={royaleDeadlineAt} />}
@@ -910,18 +890,6 @@ export function GameHUD({
             </button>
           )}
 
-          {!celebrating && !localMatchPlayer?.reachedExit && nearExit && (
-            <div className="rounded-lg border border-[#f4c55b]/65 bg-[#1a160d]/94 px-3 py-1 sm:px-3.5 sm:py-1.5 text-center shadow-lg">
-              <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#f4c55b]">
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                <span>Exit Door Nearby ({exitDistanceMeters.toFixed(1)}m)</span>
-              </div>
-              <p className="hidden lg:block text-[10px] text-[#e5dec9]">
-                Step outside through the exit door to complete the maze.
-              </p>
-            </div>
-          )}
-
           {!isSolo && !celebrating && localMatchPlayer?.reachedExit && remainingRunnersCount > 0 && (
             <div className="rounded-lg border border-[#4ad295]/55 bg-[#0d1c16]/94 px-3 py-1 sm:px-3.5 sm:py-1.5 text-center shadow-lg">
               <div className="text-[11px] sm:text-xs font-semibold text-[#4ad295]">
@@ -962,7 +930,7 @@ export function GameHUD({
           )}
         </div>
 
-        {/* Top-Right: Torch Toggle, Beam Mode, Voice Mic, Audio Mute, Fullscreen, Pause & Squad Roster */}
+        {/* Top-Right: Lantern Cycle, Voice Mic, Audio Mute, Fullscreen, Pause & Squad Roster */}
         <div className="pointer-events-auto flex max-w-[42vw] sm:max-w-none flex-col items-end gap-1.5 sm:gap-2">
           <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2">
             {onOpenHandbook && (
@@ -971,45 +939,29 @@ export function GameHUD({
                 onClick={onOpenHandbook}
                 aria-label="Open Survival Handbook & Field Bag"
                 title="Survival Handbook & Field Bag (Controls, Modes & Equipment)"
-                className="flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border border-[#d4a037]/50 bg-[#1e160e]/92 px-2.5 sm:px-3 text-xs font-medium text-[#f4c55b] hover:border-[#d4a037] hover:bg-[#2b1f13] transition-colors"
+                className="flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border border-white/10 bg-[#0e1014]/88 px-2.5 sm:px-3 text-xs font-medium text-[#f2ece1] hover:border-[#d4a037]/60 transition-colors"
               >
-                <BookOpen className="h-4 w-4 text-[#f4c55b]" />
+                <BookOpen className="h-4 w-4 text-[#c6c1b8]" />
                 <span className="hidden md:inline">Handbook & Bag</span>
               </button>
             )}
 
             <button
               type="button"
-              onClick={onToggleTorch}
-              aria-label={torchEnabled ? 'Turn torch off (F)' : 'Turn torch on (F)'}
-              className={`flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 text-xs font-medium transition-colors ${
-                torchEnabled
-                  ? 'border-[#d4a037]/55 bg-[#19150d]/92 text-[#f4c55b]'
-                  : 'border-white/10 bg-[#0e1014]/88 text-[#9ca3af]'
-              }`}
-            >
-              <Flame
-                className={`h-4 w-4 ${torchEnabled ? 'text-[#f4c55b]' : 'text-[#6b7280]'}`}
-              />
-              <span className="hidden md:inline">
-                {torchEnabled ? 'Light (F)' : 'Dark (F)'}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={onToggleLanternMode}
-              aria-label="Switch lantern mode (G)"
-              title="Toggle Wide Lantern / Focused Beam (G)"
-              className={`flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                lanternMode === 'spot'
-                  ? 'border-[#38bdf8]/55 bg-[#0e1924]/92 text-[#7dd3fc]'
-                  : 'border-white/10 bg-[#0e1014]/88 text-[#f2ece1] hover:border-[#d4a037]/60'
+              aria-label="Cycle lantern: Off, Wide, Focused Beam (G)"
+              title="Cycle Lantern: Off / Wide / Focused Beam (G)"
+              className={`flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 text-xs font-medium transition-colors ${
+                !torchEnabled
+                  ? 'border-white/10 bg-[#0e1014]/88 text-[#9ca3af]'
+                  : lanternMode === 'spot'
+                    ? 'border-[#38bdf8]/55 bg-[#0e1924]/92 text-[#7dd3fc]'
+                    : 'border-[#d4a037]/55 bg-[#19150d]/92 text-[#f4c55b]'
               }`}
             >
               <Flashlight className="h-4 w-4" />
-              <span className="hidden lg:inline">
-                {lanternMode === 'spot' ? 'Beam (G)' : 'Wide (G)'}
+              <span className="hidden sm:inline">
+                {!torchEnabled ? 'Light Off (G)' : lanternMode === 'spot' ? 'Beam (G)' : 'Wide (G)'}
               </span>
             </button>
 
@@ -1138,8 +1090,8 @@ export function GameHUD({
             className="pointer-events-auto rounded-lg border border-[#d4a037]/40 bg-[#0e1014]/88 px-4 py-2 text-xs text-[#f2ece1] hover:border-[#d4a037]"
           >
             {pointerLockFallback
-              ? 'Drag mouse or use Arrow keys to look · F Torch'
-              : 'Click here to lock mouse look · Esc to release'}
+              ? 'Drag mouse or use Arrow keys to look - G Light / P release mouse'
+              : 'Click here to lock mouse look - P release mouse / Esc fullscreen'}
           </button>
         )}
       </div>
@@ -1214,8 +1166,8 @@ export function GameHUD({
           {!touchActive && (
             <p className="hidden xl:block font-mono-tabular text-[11px] text-[#9ca3af] bg-[#0e1014]/80 px-3 py-2 rounded-md border border-white/10">
               {isSolo
-                ? 'F/G Light · Q Flare · V Ping'
-                : 'F/G Light · Q Flare · V Ping · C Callouts · T Chat'}
+                ? 'G Light - P Release Mouse - Q Flare - V Ping'
+                : 'G Light - P Release Mouse - Q Flare - V Ping - C Callouts - T Chat'}
             </p>
           )}
         </div>

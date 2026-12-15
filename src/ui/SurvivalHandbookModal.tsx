@@ -60,7 +60,6 @@ import {
 } from './handbookQuickRef.ts';
 
 interface SurvivalHandbookModalProps {
-  torchEnabled: boolean;
   lanternMode: LanternMode;
   lanternColor?: LanternColorId;
   ambientVolume?: number;
@@ -70,7 +69,6 @@ interface SurvivalHandbookModalProps {
   micActive: boolean;
   speakerEnabled: boolean;
   quickChatMacros?: readonly QuickChatMacro[];
-  onToggleTorch: () => void;
   onToggleLanternMode?: () => void;
   onSelectLanternColor?: (color: LanternColorId) => void;
   onChangeAmbientVolume?: (volume: number) => void;
@@ -137,7 +135,6 @@ const HANDBOOK_BOOKMARKS: readonly HandbookBookmark[] = [
 ];
 
 export function SurvivalHandbookModal({
-  torchEnabled,
   lanternMode,
   lanternColor = 'warm',
   ambientVolume = 0.55,
@@ -147,7 +144,6 @@ export function SurvivalHandbookModal({
   micActive,
   speakerEnabled,
   quickChatMacros = DEFAULT_QUICK_CHAT_MACROS,
-  onToggleTorch,
   onToggleLanternMode,
   onSelectLanternColor,
   onChangeAmbientVolume,
@@ -481,7 +477,7 @@ export function SurvivalHandbookModal({
         className="relative flex flex-col w-full max-w-4xl max-h-[92vh] sm:max-h-[88vh] rounded-2xl border-2 border-[#d4a037]/60 bg-[#16120c] shadow-[0_20px_60px_rgba(0,0,0,0.9)] overflow-hidden text-[#f2ece1]"
       >
         {/* Leather spine & book top header */}
-        <div className="flex items-center justify-between border-b border-[#d4a037]/35 bg-[#201810] px-4 py-2.5 select-none">
+        <div className="flex items-center justify-between border-b border-[#d4a037]/35 bg-[#201810] px-4 py-2.5">
           <div className="flex items-center gap-2">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#d4a037]/50 bg-[#2d1e12] text-[#f4c55b]">
               <BookOpen className="h-4 w-4" />
@@ -512,7 +508,7 @@ export function SurvivalHandbookModal({
         </div>
 
         {/* Bookmarks Quick-Jump Ribbon (visible across all viewports) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#d4a037]/20 bg-[#1a130c] px-3 py-1.5 scrollbar-none select-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#d4a037]/20 bg-[#1a130c] px-3 py-1.5 scrollbar-none">
           <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#d4a037] pr-1 shrink-0">
             <Bookmark className="h-3 w-3" />
             <span>Bookmarks</span>
@@ -539,7 +535,7 @@ export function SurvivalHandbookModal({
         </div>
 
         {/* Back & Breadcrumb Navigation Strip */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#d4a037]/20 bg-[#16100a] px-3 py-1.5 select-none">
+        <div className="flex items-center justify-between gap-2 border-b border-[#d4a037]/20 bg-[#16100a] px-3 py-1.5">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -595,7 +591,7 @@ export function SurvivalHandbookModal({
           {/* Clickable Category Side-Tabs Rail */}
           <nav
             aria-label="Handbook categories"
-            className="flex flex-col w-16 sm:w-44 shrink-0 border-r border-[#d4a037]/25 bg-[#18120b] p-1.5 sm:p-2 gap-1 overflow-y-auto select-none"
+            className="flex flex-col w-16 sm:w-44 shrink-0 border-r border-[#d4a037]/25 bg-[#18120b] p-1.5 sm:p-2 gap-1 overflow-y-auto"
           >
             <span className="hidden sm:block px-2 pt-0.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#9c8d76]">
               Chapters
@@ -691,7 +687,7 @@ export function SurvivalHandbookModal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Flashlight item card */}
+                {/* Lantern item card */}
                 <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -699,40 +695,26 @@ export function SurvivalHandbookModal({
                         <Flashlight className="h-4 w-4" />
                       </div>
                       <div>
-                        <h4 className="text-xs font-bold text-[#f2ece1]">Expedition Flashlight</h4>
+                        <h4 className="text-xs font-bold text-[#f2ece1]">Expedition Lantern</h4>
                         <span className="text-[10px] text-[#4ad295] font-semibold">
-                          16-Meter Visible Area
+                          Wide 16m · Focused 30m
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onToggleTorch}
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all ${
-                        torchEnabled
-                          ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                          : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                      }`}
-                    >
-                      {torchEnabled ? 'ON (16m Active)' : 'OFF'}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    When switched ON, the flashlight pierces dark corridors with a clear 16-meter
-                    visibility radius. Switch off to navigate stealthily with natural ambient sight.
-                  </p>
-                  {onToggleLanternMode && (
-                    <div className="flex items-center justify-between pt-1 border-t border-white/5 text-[11px]">
-                      <span className="text-[#a39480]">Beam Mode:</span>
+                    {onToggleLanternMode && (
                       <button
                         type="button"
                         onClick={onToggleLanternMode}
-                        className="font-semibold text-[#f4c55b] hover:underline"
+                        className="rounded-md border border-[#d4a037]/50 bg-[#291e12] px-2.5 py-1 text-xs font-bold text-[#f4c55b] transition-colors hover:border-[#f4c55b]"
                       >
-                        {lanternMode === 'wide' ? 'Wide Flood (16m)' : 'Focused Spot (30m)'} [G]
+                        {lanternMode === 'wide' ? 'Wide Flood (16m) [G]' : 'Focused Spot (30m) [G]'}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
+                    Press G to cycle the lantern: Off → Wide Flood (16m) → Focused Spot Beam (30m).
+                    Switch it off to navigate stealthily with natural ambient sight.
+                  </p>
                   {onSelectLanternColor && (
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 text-[11px]">
                       <span className="text-[#a39480]">Beam Tint:</span>
@@ -895,21 +877,25 @@ export function SurvivalHandbookModal({
 
                   <div className="flex items-center justify-between px-3.5 py-2 text-xs">
                     <kbd className="rounded border border-[#d4a037]/50 bg-[#2b1f13] px-2 py-0.5 font-mono font-bold text-[#f4c55b]">
-                      F
+                      G
                     </kbd>
                     <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Flashlight ON / OFF</span>
-                      <p className="text-[10px] text-[#4ad295]">Toggles 16-meter visible illumination</p>
+                      <span className="font-semibold text-[#f2ece1]">Cycle Lantern Light</span>
+                      <p className="text-[10px] text-[#4ad295]">
+                        Off → Wide 16m flood → Focused 30m spot beam
+                      </p>
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between px-3.5 py-2 text-xs">
                     <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      G
+                      P
                     </kbd>
                     <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Switch Beam Type</span>
-                      <p className="text-[10px] text-[#b8a88a]">Wide 16m flood vs. 30m spot beam</p>
+                      <span className="font-semibold text-[#f2ece1]">Release Mouse Look</span>
+                      <p className="text-[10px] text-[#b8a88a]">
+                        Unlocks the cursor · Esc exits fullscreen
+                      </p>
                     </div>
                   </div>
 
@@ -1033,19 +1019,8 @@ export function SurvivalHandbookModal({
 
                 <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
                   <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-[#4ad295]" />
-                    <h4 className="font-bold text-[#f2ece1]">2. Free Play Mode</h4>
-                  </div>
-                  <p className="text-[#b8a88a] leading-relaxed text-[11px]">
-                    Replay any unlocked labyrinth solo at your own pace. Perfect for practicing turns,
-                    memorizing shortest paths, or setting blistering time trials.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <div className="flex items-center gap-2">
                     <Layers className="h-4 w-4 text-[#f4c55b]" />
-                    <h4 className="font-bold text-[#f2ece1]">3. Squad Rooms (Co-op)</h4>
+                    <h4 className="font-bold text-[#f2ece1]">2. Squad Rooms (Co-op)</h4>
                   </div>
                   <p className="text-[#b8a88a] leading-relaxed text-[11px]">
                     Create a private room, share its 6-letter code with friends and explore together
@@ -1057,7 +1032,7 @@ export function SurvivalHandbookModal({
                 <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
                   <div className="flex items-center gap-2">
                     <Zap className="h-4 w-4 text-[#f7b08a]" />
-                    <h4 className="font-bold text-[#f2ece1]">4. Maze Royale (up to 7 players)</h4>
+                    <h4 className="font-bold text-[#f2ece1]">3. Maze Royale (up to 7 players)</h4>
                   </div>
                   <p className="text-[#b8a88a] leading-relaxed text-[11px]">
                     The host turns on Royale in the lobby. Everyone starts together and races to the
@@ -1253,47 +1228,21 @@ export function SurvivalHandbookModal({
                   )}
                 </div>
 
-                {/* Flashlight toggle */}
-                <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <Flashlight className="h-4 w-4 text-[#f4c55b]" />
-                    <div>
-                      <span className="text-xs font-bold text-[#f2ece1]">Field Flashlight</span>
-                      <p className="text-[10px] text-[#4ad295]">16-Meter Visible Corridor Radius</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onToggleTorch}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                      torchEnabled
-                        ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                        : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                    }`}
-                  >
-                    {torchEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                {/* Lantern beam mode toggle */}
+                {/* Lantern light cycle toggle */}
                 {onToggleLanternMode && (
                   <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
-                      <Layers className="h-4 w-4 text-[#f4c55b]" />
+                      <Flashlight className="h-4 w-4 text-[#f4c55b]" />
                       <div>
-                        <span className="text-xs font-bold text-[#f2ece1]">Lantern Beam Mode</span>
+                        <span className="text-xs font-bold text-[#f2ece1]">Lantern Light [G]</span>
                         <p className="text-[10px] text-[#b8a88a]">
-                          {lanternMode === 'wide' ? 'Wide 16m Floodlight' : 'Focused 30m Spot Beam'}
+                          Cycle Off → Wide 16m Flood → Focused 30m Spot Beam
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onToggleLanternMode}
-                      className="px-3 py-1 rounded-lg text-xs font-bold border border-[#d4a037]/50 bg-[#291e12] text-[#f4c55b]"
-                    >
+                    <span className="rounded-lg border border-[#d4a037]/50 bg-[#291e12] px-3 py-1 text-xs font-bold text-[#f4c55b]">
                       {lanternMode === 'wide' ? 'Wide (16m)' : 'Spot (30m)'}
-                    </button>
+                    </span>
                   </div>
                 )}
 
@@ -1680,7 +1629,7 @@ export function SurvivalHandbookModal({
                       setQuickRefQuery('');
                     }
                   }}
-                  placeholder="Filter controls by keyword (e.g. sprint, F, lantern, ping, macro)..."
+                  placeholder="Filter controls by keyword (e.g. sprint, G, lantern, ping, macro)..."
                   aria-label="Filter controls by keyword"
                   className="w-full rounded-xl border border-[#d4a037]/35 bg-[#1b140d] py-2 pl-8 pr-8 text-xs text-[#f2ece1] placeholder:text-[#786b58] focus:border-[#f4c55b] focus:outline-none focus:ring-1 focus:ring-[#f4c55b]/40 transition-colors"
                 />
@@ -1702,8 +1651,8 @@ export function SurvivalHandbookModal({
                     No controls matched &ldquo;{quickRefQuery.trim()}&rdquo;
                   </p>
                   <p className="text-[11px] text-[#a39480]">
-                    Try searching for a key name (W, R, F, Q, V, E, C, T, ESC) or an action like
-                    sprint, torch, relic, or chat.
+                    Try searching for a key name (W, R, G, P, Q, V, E, C, T, ESC) or an action like
+                    sprint, lantern, relic, or chat.
                   </p>
                   <button
                     type="button"
@@ -1854,7 +1803,7 @@ export function SurvivalHandbookModal({
         {showThumbnails && (
           <div
             aria-label="Page thumbnails navigation"
-            className="border-t border-[#d4a037]/25 bg-[#17110b] px-3 py-2 select-none"
+            className="border-t border-[#d4a037]/25 bg-[#17110b] px-3 py-2"
           >
             <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
               {CHAPTER_TABS.map((tab, idx) => {
@@ -1907,7 +1856,7 @@ export function SurvivalHandbookModal({
         )}
 
         {/* Book Footer / Page Navigation Buttons */}
-        <div className="flex items-center justify-between border-t border-[#d4a037]/30 bg-[#1e170f] px-4 py-2 select-none">
+        <div className="flex items-center justify-between border-t border-[#d4a037]/30 bg-[#1e170f] px-4 py-2">
           <button
             type="button"
             disabled={currentPage === 0}

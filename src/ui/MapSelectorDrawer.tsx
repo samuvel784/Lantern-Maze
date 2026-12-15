@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -8,7 +8,7 @@ import {
   Layers,
   Lock,
   Play,
-  Sparkles,
+
   X,
 } from 'lucide-react';
 import type { MazeDefinition, MazeDifficulty, WeatherType } from '../../shared/types.ts';
@@ -23,11 +23,11 @@ interface MapSelectorDrawerProps {
   mazes: readonly MazeDefinition[];
   selectedMaze: MazeDefinition;
   campaign: CampaignProgress;
-  mode: 'campaign' | 'freeplay';
+  /** Locally completed Daily / Weekly / Endless procedural maze ids. */
+  completedProceduralIds?: readonly string[];
   /** Squad rooms: every map is free to pick, whatever the story progress. */
   allUnlocked?: boolean;
   canEdit: boolean;
-  onChangeMode: (mode: 'campaign' | 'freeplay') => void;
   onSelectMaze: (maze: MazeDefinition) => void;
   onLaunchMaze?: (maze: MazeDefinition) => void;
   onOpenEndlessGenerator?: () => void;
@@ -86,9 +86,8 @@ export function MapSelectorDrawer({
   mazes,
   selectedMaze,
   campaign,
-  mode,
+  completedProceduralIds = [],
   canEdit,
-  onChangeMode,
   allUnlocked = false,
   onSelectMaze,
   onLaunchMaze,
@@ -98,18 +97,10 @@ export function MapSelectorDrawer({
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | MazeDifficulty>('All');
   const campaignStats = useMemo(() => getCampaignStats(campaign), [campaign]);
 
-  // The filter only applies to Free Play; reset it when the drawer switches mode
-  // so an old filter is not silently restored later.
-  useEffect(() => {
-    setDifficultyFilter('All');
-  }, [mode]);
-
   const filteredMazes = useMemo(() => {
-    if (mode === 'campaign' || difficultyFilter === 'All') {
-      return mazes;
-    }
+    if (difficultyFilter === 'All') return mazes;
     return mazes.filter((m) => m.difficulty === difficultyFilter);
-  }, [mazes, mode, difficultyFilter]);
+  }, [mazes, difficultyFilter]);
 
   const difficulties: ('All' | MazeDifficulty)[] = [
     'All',
@@ -132,41 +123,12 @@ export function MapSelectorDrawer({
                 Lantern Maze Atlas · {mazes.length} Worlds
               </h2>
               <p className="text-[11px] text-[#9ca3af]">
-                {mode === 'campaign'
-                  ? `${campaignStats.currentChapterName} · ${campaignStats.percentage}% Completed`
-                  : 'Free Play · Select any maze directly in Solo or Co-op'}
+                Collection · {campaignStats.currentChapterName} · {campaignStats.percentage}% Completed
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex rounded-lg border border-white/10 bg-[#0b0d12] p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => onChangeMode('campaign')}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                  mode === 'campaign'
-                    ? 'bg-[#d4a037] text-[#0e1014]'
-                    : 'text-[#c6c1b8] hover:text-[#f2ece1]'
-                }`}
-              >
-                <Compass className="h-3.5 w-3.5" />
-                <span>Campaign</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeMode('freeplay')}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                  mode === 'freeplay'
-                    ? 'bg-[#d4a037] text-[#0e1014]'
-                    : 'text-[#c6c1b8] hover:text-[#f2ece1]'
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Free Play</span>
-              </button>
-            </div>
-
             {onOpenEndlessGenerator && canEdit && (
               <button
                 type="button"
@@ -174,7 +136,7 @@ export function MapSelectorDrawer({
                 className="flex items-center gap-1.5 rounded-lg border border-[#d4a037]/45 bg-[#1a160d] px-3 py-1.5 text-xs font-semibold text-[#f4c55b] hover:border-[#d4a037]"
               >
                 <Dices className="h-3.5 w-3.5" />
-                <span>Daily / Endless</span>
+                <span>Endless Generator</span>
               </button>
             )}
 
@@ -189,44 +151,38 @@ export function MapSelectorDrawer({
           </div>
         </div>
 
-        {/* Progress Bar (Campaign) or Difficulty Filter (Free Play) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0e1016] px-5 py-2.5">
-          {mode === 'campaign' ? (
-            <div className="flex w-full items-center gap-3">
-              <span className="text-xs font-semibold text-[#f4c55b] whitespace-nowrap">
-                Progress: {campaignStats.completedCount}/{campaignStats.totalCount}
-              </span>
-              <div className="h-2 flex-1 overflow-hidden rounded-full border border-white/10 bg-[#14171f]">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#b88628] to-[#4ad295]"
-                  style={{ width: `${campaignStats.percentage}%` }}
-                />
-              </div>
-              <span className="font-mono-tabular text-xs font-semibold text-[#4ad295]">
-                {campaignStats.percentage}%
-              </span>
+        {/* Progress bar + difficulty filter for the full collection */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0e1016] px-3.5 py-2 sm:px-5">
+          <div className="flex min-w-[150px] flex-1 items-center gap-2">
+            <span className="text-[10px] sm:text-xs font-semibold text-[#f4c55b] whitespace-nowrap">
+              Progress: {campaignStats.completedCount}/{campaignStats.totalCount}
+            </span>
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full border border-white/10 bg-[#14171f]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#b88628] to-[#4ad295]"
+                style={{ width: `${campaignStats.percentage}%` }}
+              />
             </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {difficulties.map((diff) => {
-                const active = difficultyFilter === diff;
-                return (
-                  <button
-                    key={diff}
-                    type="button"
-                    onClick={() => setDifficultyFilter(diff)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
-                        : 'border-white/10 bg-[#14171f] text-[#c6c1b8] hover:border-white/25'
-                    }`}
-                  >
-                    {diff}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {difficulties.map((diff) => {
+              const active = difficultyFilter === diff;
+              return (
+                <button
+                  key={diff}
+                  type="button"
+                  onClick={() => setDifficultyFilter(diff)}
+                  className={`rounded-md border px-2 py-1 text-[10px] sm:text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
+                      : 'border-white/10 bg-[#14171f] text-[#c6c1b8] hover:border-white/25'
+                  }`}
+                >
+                  {diff}
+                </button>
+              );
+            })}
+          </div>
 
           {!canEdit && (
             <div className="rounded-md border border-[#d4a037]/30 bg-[#1a160d] px-3 py-1 text-xs text-[#f4c55b]">
@@ -239,8 +195,12 @@ export function MapSelectorDrawer({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {filteredMazes.map((maze) => {
-              const unlocked = allUnlocked || mode === 'freeplay' || isCampaignMapUnlocked(campaign, maze.id);
-              const completed = campaign.completedMapIds.includes(maze.id);
+              const unlocked = allUnlocked || maze.isProcedural || isCampaignMapUnlocked(campaign, maze.id);
+              const completed =
+                campaign.completedMapIds.includes(maze.id) ||
+                (maze.isProcedural && completedProceduralIds.includes(maze.id));
+              const isDaily = Boolean(maze.isDaily) || /^daily_/.test(maze.id);
+              const isWeekly = /^weekly_/.test(maze.id);
               const bestTime = campaign.bestTimesMs[maze.id];
               const active = selectedMaze.id === maze.id;
               const disabled = !canEdit || !unlocked;
@@ -304,6 +264,21 @@ export function MapSelectorDrawer({
                       >
                         {maze.difficulty}
                       </span>
+                      {isDaily && (
+                        <span className="rounded border border-[#60a5fa]/45 px-1.5 py-0.5 font-semibold text-[#93c5fd]">
+                          Daily
+                        </span>
+                      )}
+                      {isWeekly && (
+                        <span className="rounded border border-[#d4a037]/50 px-1.5 py-0.5 font-semibold text-[#f4c55b]">
+                          Weekly
+                        </span>
+                      )}
+                      {completed && (
+                        <span className="rounded border border-[#4ad295]/45 px-1.5 py-0.5 font-semibold text-[#4ad295]">
+                          Completed
+                        </span>
+                      )}
                       <span className="text-[#c6c1b8]">{maze.region}</span>
                       <span className="text-[#6b7280]">·</span>
                       <span className="inline-flex items-center gap-1 text-[#9ca3af]">
@@ -320,13 +295,13 @@ export function MapSelectorDrawer({
                         <span className="rounded border border-white/15 px-1.5 py-0.5 text-[#c6c1b8]">
                           {OBJECTIVE_LABELS[maze.story.objective]}
                         </span>
-                        {mode === 'campaign' && maze.story.rules.ghost && (
+                        {maze.story.rules.ghost && (
                           <span className="rounded border border-[#60a5fa]/40 px-1.5 py-0.5 text-[#93c5fd]">Ghost</span>
                         )}
-                        {mode === 'campaign' && maze.story.rules.marble && (
+                        {maze.story.rules.marble && (
                           <span className="rounded border border-[#fbbf24]/40 px-1.5 py-0.5 text-[#fcd34d]">Marbles</span>
                         )}
-                        {mode === 'campaign' && maze.story.rules.royale && (
+                        {maze.story.rules.royale && (
                           <span className="rounded border border-[#f97316]/40 px-1.5 py-0.5 text-[#fdba74]">Rivals</span>
                         )}
                       </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, Award, Camera, Ghost, RotateCcw, Share2, Sparkles, Trophy, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Award, Ghost, RotateCcw, Share2, Sparkles, Trophy, Users } from 'lucide-react';
 import {
   evaluateMedal,
   formatSplitDelta,
@@ -32,8 +32,8 @@ interface VictoryScreenProps {
   splits?: SplitTelemetryItem[];
   /** Explored route for the post-finish map (never unseen cells). */
   recap?: RunRecap;
-  /** Renders the 3D scene and returns a PNG for Photo Mode. */
-  onCapturePhoto?: () => string | null;
+  /** Each squad member's own explored route, keyed by player id. */
+  playerRecaps?: Record<string, RunRecap>;
   /** First-ever completed run: nudge the player to bring a friend. */
   firstWin?: boolean;
   /** Squad action failure (Rematch / Back to Squad Room) shown on this screen. */
@@ -82,6 +82,23 @@ const MEDAL_STYLES: Record<MedalTier, { label: string; border: string; text: str
   },
 };
 
+const MEDAL_SHORT: Record<MedalTier, string> = {
+  gold: 'Gold',
+  silver: 'Silver',
+  bronze: 'Bronze',
+  none: 'Completed',
+};
+
+function placementFor(player: PlayerState, players: PlayerState[]): number | null {
+  if (player.placement) return player.placement;
+  if (!player.reachedExit) return null;
+  const finishers = players
+    .filter((p) => p.reachedExit && typeof p.exitTimeMs === 'number')
+    .sort((a, b) => (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0));
+  const index = finishers.findIndex((p) => p.id === player.id);
+  return index >= 0 ? index + 1 : null;
+}
+
 export function VictoryScreen({
   maze,
   isSolo,
@@ -94,7 +111,7 @@ export function VictoryScreen({
   medal: propMedal,
   splits = [],
   recap,
-  onCapturePhoto,
+  playerRecaps,
   firstWin = false,
   actionError = null,
   isNewGhostPb = false,
@@ -113,328 +130,343 @@ export function VictoryScreen({
   const medal = propMedal ?? evaluateMedal(elapsedMs, maze.parTimesMs);
   const medalStyle = MEDAL_STYLES[medal];
   const [showResultCard, setShowResultCard] = useState(false);
-  const [photoMode, setPhotoMode] = useState(false);
   const [inviteStatus, setInviteStatus] = useState<'idle' | 'shared' | 'copied' | 'failed'>('idle');
 
-  if (photoMode) {
-    return (
-      <div className="pointer-events-none absolute inset-0 z-40">
-        <div className="pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-white/15 bg-[#0e1014]/92 p-2 shadow-2xl">
-          <button
-            type="button"
-            onClick={() => {
-              const data = onCapturePhoto?.();
-              if (!data) return;
-              const link = document.createElement('a');
-              link.href = data;
-              link.download = `lantern-maze-${maze.id}-photo.png`;
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-            }}
-            className="rounded-lg bg-[#d4a037] px-4 py-2 text-xs font-bold text-[#0e1014] hover:bg-[#e2b046]"
-          >
-            Save Photo
-          </button>
-          <button
-            type="button"
-            onClick={() => setPhotoMode(false)}
-            className="rounded-lg border border-white/15 px-3 py-2 text-xs font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
-          >
-            Exit Photo Mode
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const orderedPlayers = royale
+    ? [...players].sort((a, b) => {
+        if (a.placement && b.placement) return a.placement - b.placement;
+        if (a.placement) return -1;
+        if (b.placement) return 1;
+        return (a.exitTimeMs ?? Number.POSITIVE_INFINITY) - (b.exitTimeMs ?? Number.POSITIVE_INFINITY);
+      })
+    : [...players].sort((a, b) => {
+        if (a.reachedExit && b.reachedExit) return (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0);
+        if (a.reachedExit) return -1;
+        if (b.reachedExit) return 1;
+        return 0;
+      });
 
   return (
-    <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center bg-[#090b10]/86 overflow-y-auto">
+    <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center overflow-hidden bg-[#090b10]/86 p-2 sm:p-4">
       <VictoryParticles />
-      <div className="relative z-10 max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-[#d4a037]/45 bg-[#14171f]/96 p-5 sm:p-6 shadow-2xl">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#d4a037]/40 bg-[#d4a037]/15">
-              <Trophy className="h-6 w-6 text-[#f4c55b]" />
+      <div className="relative z-10 flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#d4a037]/45 bg-[#14171f]/96 p-2.5 shadow-2xl sm:max-h-[min(96dvh,780px)] sm:p-4">
+        {/* Header */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#d4a037]/40 bg-[#d4a037]/15 sm:h-10 sm:w-10">
+              <Trophy className="h-4 w-4 text-[#f4c55b] sm:h-5 sm:w-5" />
             </div>
-            <div>
-              <p className="text-xs font-medium text-[#d4a037]">
-                Exit Reached · Level {String(maze.order).padStart(2, '0')}
+            <div className="min-w-0">
+              <p className="truncate text-[10px] font-medium text-[#d4a037] sm:text-xs">
+                Exit Reached · Level {String(maze.order).padStart(2, '0')} · {maze.name}
               </p>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#f2ece1]">
+              <h1 className="font-display text-lg font-bold leading-tight text-[#f2ece1] sm:text-2xl">
                 Maze Conquered
               </h1>
             </div>
           </div>
 
           <div
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold ${medalStyle.border} ${medalStyle.bg} ${medalStyle.text}`}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold sm:px-3 sm:text-xs ${medalStyle.border} ${medalStyle.bg} ${medalStyle.text}`}
           >
-            <Award className="h-4 w-4" />
+            <Award className="h-3.5 w-3.5" />
             <span>{medalStyle.label}</span>
           </div>
         </div>
 
-        <p className="mb-4 text-sm leading-relaxed text-[#c6c1b8]">
-          {isSolo
-            ? `You navigated ${maze.name} (${maze.region}) and stepped out through the exit door onto the finish plaza.`
-            : royale
-              ? `${winnerName} escaped ${maze.name} first and wins Maze Royale.`
-              : `All squad members crossed the exit door in ${maze.name}, led by ${winnerName}.`}
-        </p>
-
-        {firstWin && (
-          <div className="mb-3 rounded-lg border border-[#4ad295]/40 bg-[#0d1d16] px-3.5 py-2.5">
-            <p className="text-xs font-semibold text-[#4ad295]">First maze conquered!</p>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-[#c6c1b8]">
-              Squad rooms, Royale and Weekly Challenges are all free. Bring a friend along.
+        {/* Main content: two columns on landscape, tight stack on narrow portrait */}
+        <div className="mt-2 grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-y-auto sm:mt-3 sm:gap-3 md:grid-cols-2 md:overflow-hidden">
+          {/* Left: run summary */}
+          <div className="flex min-h-0 min-w-0 flex-col gap-1.5 sm:gap-2 md:overflow-y-auto">
+            <p className="line-clamp-2 text-[11px] leading-snug text-[#c6c1b8] sm:text-xs">
+              {isSolo
+                ? `You navigated ${maze.name} (${maze.region}) and stepped out through the exit door.`
+                : royale
+                  ? `${winnerName} escaped ${maze.name} first and wins Maze Royale.`
+                  : `All squad members crossed the exit door in ${maze.name}, led by ${winnerName}.`}
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void shareGameLink('I just finished a maze in Lantern Maze. Play with me!').then(
-                    setInviteStatus,
-                  );
-                }}
-                className="rounded-lg bg-[#4ad295] px-3 py-1.5 text-[11px] font-bold text-[#0e1014] hover:bg-[#5fe0a5]"
-              >
-                Invite a Friend
-              </button>
-              <span className="text-[10px] text-[#9ca3af]">
-                {inviteStatus === 'shared'
-                  ? 'Invite shared.'
-                  : inviteStatus === 'copied'
-                    ? 'Game link copied.'
-                    : inviteStatus === 'failed'
-                      ? 'Clipboard blocked.'
-                      : 'Or install the app from Settings.'}
-              </span>
-            </div>
-          </div>
-        )}
 
-        {unlockedNextMazeName && (
-          <div className="mb-3 flex items-center gap-2 rounded-lg border border-[#4ad295]/45 bg-[#0d1d16] px-3.5 py-2 text-xs font-medium text-[#4ad295]">
-            <Sparkles className="h-4 w-4 shrink-0" />
-            <span>Unlocked Next Campaign Level: {unlockedNextMazeName}</span>
-          </div>
-        )}
-
-        {isNewGhostPb && isSolo && (
-          <div className="mb-3 flex items-center gap-2 rounded-lg border border-[#38bdf8]/45 bg-[#0d1822] px-3.5 py-2 text-xs font-medium text-[#7dd3fc]">
-            <Ghost className="h-4 w-4 shrink-0" />
-            <span>New Personal Best Ghost recorded for your next Solo run.</span>
-          </div>
-        )}
-
-        <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl border border-white/10 bg-[#0e1015] p-4">
-          <div>
-            <div className="text-xs text-[#9ca3af]">Completion Time</div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono-tabular text-2xl font-bold text-[#f4c55b]">
-                {formatStopwatch(elapsedMs)}
-              </span>
-              {isNewBest && (
-                <span className="rounded border border-[#4ad295]/45 bg-[#0d1d16] px-1.5 py-0.5 text-[10px] font-semibold text-[#4ad295]">
-                  New Best
-                </span>
-              )}
-            </div>
-            {previousBestMs !== undefined && !isNewBest && (
-              <div className="mt-0.5 font-mono-tabular text-[11px] text-[#9ca3af]">
-                Personal Best: {formatStopwatch(previousBestMs)}
-              </div>
-            )}
-            {maze.parTimesMs && (
-              <div className="mt-1 font-mono-tabular text-[10px] text-[#9ca3af]">
-                Gold {formatStopwatch(maze.parTimesMs.gold)} · Silver{' '}
-                {formatStopwatch(maze.parTimesMs.silver)}
-              </div>
-            )}
-          </div>
-          <div>
-            <div className="text-xs text-[#9ca3af]">Maze</div>
-            <div className="text-sm font-semibold text-[#f2ece1] truncate">{maze.name}</div>
-            <div className="text-xs text-[#9ca3af]">
-              {maze.difficulty} · {maze.width}×{maze.height}
-            </div>
-          </div>
-        </div>
-
-        {/* Solo Royale: standings against the rival runners */}
-        {isSolo && rivalStandings && rivalStandings.length > 0 && (
-          <div className="mb-4 rounded-xl border border-[#f97316]/30 bg-[#0e1015] p-3">
-            <h2 className="mb-2 text-xs font-semibold text-[#fdba74]">
-              Race Result:{' '}
-              {(() => {
-                const index = rivalStandings.findIndex((r) => r.isPlayer);
-                if (index < 0) return 'Race complete';
-                return index === 0
-                  ? 'You won the race!'
-                  : `You finished #${index + 1} of ${rivalStandings.length}`;
-              })()}
-            </h2>
-            <ul className="space-y-1">
-              {rivalStandings.map((r, idx) => (
-                <li
-                  key={r.name + idx}
-                  style={{ animationDelay: `${idx * 90}ms` }}
-                  className={`royale-row-in flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
-                    r.isPlayer ? 'bg-[#1f1608] text-[#f4c55b]' : 'bg-[#080a0e] text-[#c6c1b8]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="w-5 text-right font-mono-tabular font-bold">#{idx + 1}</span>
-                    <span>{r.isPlayer ? `${r.name} (You)` : r.name}</span>
+            <div className="grid shrink-0 grid-cols-2 gap-2 rounded-lg border border-white/10 bg-[#0e1015] p-2 sm:p-2.5">
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#9ca3af]">Completion Time</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono-tabular text-lg font-bold leading-tight text-[#f4c55b] sm:text-2xl">
+                    {formatStopwatch(elapsedMs)}
                   </span>
-                  <span className="font-mono-tabular">{formatStopwatch(r.timeMs)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {recap && <RecapMap recap={recap} />}
-
-        {/* Speedrun Splits Breakdown */}
-        {splits.length > 0 && (          <div className="mb-4 rounded-xl border border-white/10 bg-[#0e1015] p-3">
-            <h2 className="mb-2 text-xs font-semibold text-[#9ca3af]">Split Breakdown</h2>
-            <div className="space-y-1">
-              {splits.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex items-center justify-between text-xs border-b border-white/5 pb-1 last:border-none last:pb-0"
-                >
-                  <span className="text-[#e5dec9]">{s.label}</span>
-                  <div className="flex items-center gap-2.5 font-mono-tabular">
-                    {s.deltaMs !== undefined && (
-                      <span
-                        className={s.deltaMs <= 0 ? 'text-[#4ad295]' : 'text-[#f7b08a]'}
-                      >
-                        {formatSplitDelta(s.deltaMs)}
-                      </span>
-                    )}
-                    <span className="font-semibold text-[#f4c55b]">
-                      {formatStopwatch(s.timeMs)}
+                  {isNewBest && (
+                    <span className="rounded border border-[#4ad295]/45 bg-[#0d1d16] px-1 py-0.5 text-[9px] font-semibold text-[#4ad295]">
+                      New Best
                     </span>
-                  </div>
+                  )}
                 </div>
-              ))}
+                {previousBestMs !== undefined && !isNewBest && (
+                  <div className="font-mono-tabular text-[10px] text-[#9ca3af]">
+                    Personal Best: {formatStopwatch(previousBestMs)}
+                  </div>
+                )}
+                {maze.parTimesMs && (
+                  <div className="font-mono-tabular text-[9px] leading-tight text-[#9ca3af]">
+                    Gold {formatStopwatch(maze.parTimesMs.gold)} · Silver{' '}
+                    {formatStopwatch(maze.parTimesMs.silver)}
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#9ca3af]">Maze</div>
+                <div className="truncate text-xs font-semibold text-[#f2ece1] sm:text-sm">{maze.name}</div>
+                <div className="text-[10px] text-[#9ca3af]">
+                  {maze.difficulty} · {maze.width}×{maze.height}
+                </div>
+              </div>
             </div>
-          </div>
-        )}
 
-        <div className="mb-5 rounded-xl border border-white/10 bg-[#0e1015] px-4 py-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#c6c1b8]">{campaignStats.currentChapterName}</span>
-            <span className="font-mono-tabular font-semibold text-[#f4c55b]">
-              {campaignStats.completedCount}/{campaignStats.totalCount} ({campaignStats.percentage}%)
-            </span>
-          </div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#b88628] to-[#f4c55b]"
-              style={{ width: `${campaignStats.percentage}%` }}
-            />
-          </div>
-        </div>
-
-        {!isSolo && players.length > 0 && (
-          <div className="mb-5">
-            <h2 className="mb-2 text-xs font-medium text-[#9ca3af]">
-              {royale ? 'Final Standings' : 'Expedition Roster'}
-            </h2>
-            <ul className="space-y-2">
-              {(royale
-                ? [...players].sort((a, b) => {
-                    if (a.placement && b.placement) return a.placement - b.placement;
-                    if (a.placement) return -1;
-                    if (b.placement) return 1;
-                    return 0;
-                  })
-                : players
-              ).map((p, rowIndex) => {
-                const c = PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length];
-                return (
-                  <li
-                    key={p.id}
-                    style={royale ? { animationDelay: `${rowIndex * 90}ms` } : undefined}
-                    className={`flex items-center justify-between rounded-lg border border-white/10 bg-[#0e1015] px-3.5 py-2.5 text-sm ${royale ? 'royale-row-in' : ''}`}
-                  >
-                    <span className="flex items-center gap-2 text-[#f2ece1]">
-                      {royale && (
-                        <span
-                          className="w-6 text-right font-mono-tabular text-xs font-bold"
-                          style={{
-                            color:
-                              p.placement === 1
-                                ? '#f4c55b'
-                                : p.placement === 2
-                                  ? '#cbd5e1'
-                                  : p.placement === 3
-                                    ? '#d98a4b'
-                                    : '#6b7280',
-                          }}
-                        >
-                          {p.placement ? `#${p.placement}` : 'DNF'}
-                        </span>
-                      )}
-                      <span
-                        className="h-2.5 w-2.5 rounded-xs"
-                        style={{ backgroundColor: c.css }}
-                      />
-                      <span>{p.displayName}</span>
+            {/* Status notices */}
+            {(firstWin || unlockedNextMazeName || (isNewGhostPb && isSolo)) && (
+              <div className="flex min-h-0 shrink-0 flex-col gap-1">
+                {firstWin && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[#4ad295]/40 bg-[#0d1d16] px-2 py-1.5 text-[10px]">
+                    <span className="text-[#c6c1b8]">
+                      <span className="font-semibold text-[#4ad295]">First maze conquered!</span> Squad
+                      rooms, Royale and Weekly Challenges are free — bring a friend.
                     </span>
-                    <span
-                      className={`font-mono-tabular text-xs ${
-                        p.reachedExit ? 'text-[#4ad295]' : 'text-[#d4a037]'
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void shareGameLink('I just finished a maze in Lantern Maze. Play with me!').then(
+                          setInviteStatus,
+                        );
+                      }}
+                      className="shrink-0 rounded-md bg-[#4ad295] px-2 py-1 text-[10px] font-bold text-[#0e1014] hover:bg-[#5fe0a5]"
+                    >
+                      {inviteStatus === 'shared'
+                        ? 'Invite shared'
+                        : inviteStatus === 'copied'
+                          ? 'Link copied'
+                          : inviteStatus === 'failed'
+                            ? 'Clipboard blocked'
+                            : 'Invite a Friend'}
+                    </button>
+                  </div>
+                )}
+                {unlockedNextMazeName && (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-[#4ad295]/45 bg-[#0d1d16] px-2 py-1 text-[10px] font-medium text-[#4ad295]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span>Unlocked Next Campaign Level: {unlockedNextMazeName}</span>
+                  </div>
+                )}
+                {isNewGhostPb && isSolo && (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-[#38bdf8]/45 bg-[#0d1822] px-2 py-1 text-[10px] font-medium text-[#7dd3fc]">
+                    <Ghost className="h-3.5 w-3.5 shrink-0" />
+                    <span>New Personal Best Ghost recorded for your next Solo run.</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Solo Royale standings */}
+            {isSolo && rivalStandings && rivalStandings.length > 0 && (
+              <div className="shrink-0 rounded-lg border border-[#f97316]/30 bg-[#0e1015] p-2">
+                <h2 className="mb-1 text-[10px] font-semibold text-[#fdba74]">
+                  Race Result:{' '}
+                  {(() => {
+                    const index = rivalStandings.findIndex((r) => r.isPlayer);
+                    if (index < 0) return 'Race complete';
+                    return index === 0
+                      ? 'You won the race!'
+                      : `You finished #${index + 1} of ${rivalStandings.length}`;
+                  })()}
+                </h2>
+                <ul className="grid grid-cols-2 gap-1">
+                  {rivalStandings.map((r, idx) => (
+                    <li
+                      key={r.name + idx}
+                      style={{ animationDelay: `${idx * 90}ms` }}
+                      className={`royale-row-in flex items-center justify-between gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                        r.isPlayer ? 'bg-[#1f1608] text-[#f4c55b]' : 'bg-[#080a0e] text-[#c6c1b8]'
                       }`}
                     >
-                      {p.reachedExit
-                        ? `Reached Exit (${formatStopwatch(p.exitTimeMs ?? elapsedMs)})`
-                        : 'Still exploring'}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
+                      <span className="truncate">
+                        #{idx + 1} {r.isPlayer ? `${r.name} (You)` : r.name}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular">{formatStopwatch(r.timeMs)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Speedrun splits */}
+            {splits.length > 0 && (
+              <div className="min-h-0 shrink-0 rounded-lg border border-white/10 bg-[#0e1015] p-2">
+                <h2 className="mb-1 text-[10px] font-semibold text-[#9ca3af]">Split Breakdown</h2>
+                <div className="grid grid-cols-1 gap-0.5 sm:grid-cols-2 sm:gap-x-3">
+                  {splits.slice(0, 6).map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 border-b border-white/5 pb-0.5 text-[10px] last:border-none"
+                    >
+                      <span className="truncate text-[#e5dec9]">{s.label}</span>
+                      <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular">
+                        {s.deltaMs !== undefined && (
+                          <span className={s.deltaMs <= 0 ? 'text-[#4ad295]' : 'text-[#f7b08a]'}>
+                            {formatSplitDelta(s.deltaMs)}
+                          </span>
+                        )}
+                        <span className="font-semibold text-[#f4c55b]">
+                          {formatStopwatch(s.timeMs)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Campaign progress compact */}
+            <div className="shrink-0 rounded-lg border border-white/10 bg-[#0e1015] px-2 py-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="truncate text-[#c6c1b8]">{campaignStats.currentChapterName}</span>
+                <span className="shrink-0 font-mono-tabular font-semibold text-[#f4c55b]">
+                  {campaignStats.completedCount}/{campaignStats.totalCount} ({campaignStats.percentage}%)
+                </span>
+              </div>
+              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#b88628] to-[#f4c55b]"
+                  style={{ width: `${campaignStats.percentage}%` }}
+                />
+              </div>
+            </div>
+
+            {actionError && (
+              <p
+                role="alert"
+                className="shrink-0 rounded-lg border border-[#e86a28]/45 bg-[#1a1210] px-2 py-1 text-[10px] font-medium text-[#f7b08a]"
+              >
+                {actionError}
+              </p>
+            )}
           </div>
-        )}
 
-        {actionError && (
-          <p
-            role="alert"
-            className="mb-3 rounded-lg border border-[#e86a28]/45 bg-[#1a1210] px-3.5 py-2 text-xs font-medium text-[#f7b08a]"
-          >
-            {actionError}
-          </p>
-        )}
+          {/* Right: explored route(s) and squad roster */}
+          <div className="flex min-h-0 min-w-0 flex-col gap-2 md:overflow-y-auto">
+            {isSolo ? (
+              recap ? (
+                <RecapMap recap={recap} className="min-h-0 flex-1" />
+              ) : null
+            ) : (
+              <>
+                <div className="shrink-0 text-[10px] font-medium text-[#9ca3af]">
+                  {royale ? 'Final Standings & Routes' : 'Expedition Roster & Routes'} · Only each
+                  player’s own explored cells are shown
+                </div>
+                <div className="grid min-h-0 flex-1 grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {orderedPlayers.map((p, rowIndex) => {
+                    const c = PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length];
+                    const placement = placementFor(p, players);
+                    const playerMedal: MedalTier = p.reachedExit
+                      ? evaluateMedal(p.exitTimeMs ?? elapsedMs, maze.parTimesMs)
+                      : 'none';
+                    const route = playerRecaps?.[p.id];
+                    return (
+                      <div
+                        key={p.id}
+                        style={royale ? { animationDelay: `${rowIndex * 90}ms` } : undefined}
+                        className={`flex min-h-0 items-center gap-2 rounded-lg border border-white/10 bg-[#0e1015] p-1.5 ${royale ? 'royale-row-in' : ''}`}
+                      >
+                        {route ? (
+                          <RecapMap
+                            recap={route}
+                            compact
+                            title={p.displayName}
+                            color={c.css}
+                            className="w-16 shrink-0 sm:w-20"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-16 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0a0c11] text-[9px] text-[#6b7280] sm:w-20">
+                            No route
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            {placement !== null && (
+                              <span
+                                className="shrink-0 font-mono-tabular text-[10px] font-bold"
+                                style={{
+                                  color:
+                                    placement === 1
+                                      ? '#f4c55b'
+                                      : placement === 2
+                                        ? '#cbd5e1'
+                                        : placement === 3
+                                          ? '#d98a4b'
+                                          : '#6b7280',
+                                }}
+                              >
+                                #{placement}
+                              </span>
+                            )}
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-sm"
+                              style={{ backgroundColor: c.css }}
+                            />
+                            <span className="truncate text-[11px] font-semibold text-[#f2ece1]">
+                              {p.displayName}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9px] leading-tight">
+                            {p.reachedExit ? (
+                              <>
+                                <span className="font-mono-tabular text-[#4ad295]">
+                                  {formatStopwatch(p.exitTimeMs ?? elapsedMs)}
+                                </span>
+                                <span
+                                  className={
+                                    playerMedal === 'gold'
+                                      ? 'text-[#f4c55b]'
+                                      : playerMedal === 'silver'
+                                        ? 'text-[#e2e8f0]'
+                                        : playerMedal === 'bronze'
+                                          ? 'text-[#fb923c]'
+                                          : 'text-[#c6c1b8]'
+                                  }
+                                >
+                                  {MEDAL_SHORT[playerMedal]}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-[#f7b08a]">
+                                {p.connected ? 'Still exploring' : 'Left squad'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={() => setPhotoMode(true)}
-            className="flex items-center gap-2 rounded-lg border border-white/15 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
-          >
-            <Camera className="h-4 w-4" />
-            <span>Photo Mode</span>
-          </button>
+        {/* Footer actions */}
+        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:mt-3 sm:gap-2">
           <button
             type="button"
             onClick={() => setShowResultCard(true)}
-            className="flex items-center gap-2 rounded-lg border border-[#38bdf8]/45 bg-[#0d1822] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#7dd3fc] hover:bg-[#38bdf8]/15"
+            className="flex items-center gap-1.5 rounded-lg border border-[#38bdf8]/45 bg-[#0d1822] px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] hover:bg-[#38bdf8]/15 sm:px-3.5 sm:py-2 sm:text-sm"
           >
-            <Share2 className="h-4 w-4" />
+            <Share2 className="h-3.5 w-3.5" />
             <span>Share Result</span>
           </button>
           {!isSolo && onRematch && (
             <button
               type="button"
               onClick={onRematch}
-              className="flex items-center gap-2 rounded-lg border border-[#4ad295]/45 bg-[#0d1d16] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#4ad295] hover:bg-[#4ad295]/15"
+              className="flex items-center gap-1.5 rounded-lg border border-[#4ad295]/45 bg-[#0d1d16] px-2.5 py-1.5 text-[11px] font-semibold text-[#4ad295] hover:bg-[#4ad295]/15 sm:px-3.5 sm:py-2 sm:text-sm"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
               <span>Rematch</span>
             </button>
           )}
@@ -442,38 +474,38 @@ export function VictoryScreen({
             <button
               type="button"
               onClick={onReturnToSquadRoom}
-              className="flex items-center gap-2 rounded-lg border border-[#f4c55b]/45 bg-[#221a0b] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#f4c55b] hover:bg-[#f4c55b]/15"
+              className="flex items-center gap-1.5 rounded-lg border border-[#f4c55b]/45 bg-[#221a0b] px-2.5 py-1.5 text-[11px] font-semibold text-[#f4c55b] hover:bg-[#f4c55b]/15 sm:px-3.5 sm:py-2 sm:text-sm"
             >
-              <Users className="h-4 w-4" />
+              <Users className="h-3.5 w-3.5" />
               <span>Back to Squad Room</span>
             </button>
           )}
           <button
             type="button"
             onClick={onReturnToLobby}
-            className="flex items-center gap-2 rounded-lg border border-white/15 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
+            className="flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1.5 text-[11px] font-medium text-[#f2ece1] hover:border-[#d4a037]/60 sm:px-3.5 sm:py-2 sm:text-sm"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-3.5 w-3.5" />
             <span>{isSolo ? 'Return to Lobby' : 'Leave Squad'}</span>
           </button>
           {isSolo && (
             <button
               type="button"
               onClick={onPlayAgain}
-              className="flex items-center gap-2 rounded-lg border border-[#d4a037]/45 bg-[#19150d] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#f4c55b] hover:bg-[#d4a037]/20"
+              className="flex items-center gap-1.5 rounded-lg border border-[#d4a037]/45 bg-[#19150d] px-2.5 py-1.5 text-[11px] font-semibold text-[#f4c55b] hover:bg-[#d4a037]/20 sm:px-3.5 sm:py-2 sm:text-sm"
             >
-              <RotateCcw className="h-4 w-4" />
-              <span>Race Ghost / Replay</span>
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Replay Maze</span>
             </button>
           )}
           {isSolo && hasNextLevel && onNextLevel && !maze.isProcedural && (
             <button
               type="button"
               onClick={onNextLevel}
-              className="flex items-center gap-2 rounded-lg bg-[#d4a037] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0e1014] hover:bg-[#e2b046]"
+              className="flex items-center gap-1.5 rounded-lg bg-[#d4a037] px-3 py-1.5 text-[11px] font-semibold text-[#0e1014] hover:bg-[#e2b046] sm:px-4 sm:py-2 sm:text-sm"
             >
               <span>Next{nextMazeName ? `: ${nextMazeName}` : ' Level'}</span>
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           )}
         </div>

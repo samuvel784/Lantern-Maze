@@ -38,6 +38,7 @@ export interface NetworkCallbacks {
   onVictory: (snapshot: MatchRoomSnapshot) => void;
   onMatchClosed?: (payload: { reason: string }) => void;
   onLobbyKicked?: (payload: { matchId: string; reason: string }) => void;
+  onLobbyNotice?: (payload: { matchId: string; text: string }) => void;
   onQuickCallout?: (callout: QuickCalloutEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onWebRTCOffer: (payload: { fromId: string; sdp: RTCSessionDescriptionInit }) => void;
@@ -91,6 +92,7 @@ export class NetworkClient {
     socket.on('match:victory', (snapshot) => this.callbacks?.onVictory(snapshot));
     socket.on('match:closed', (payload) => this.callbacks?.onMatchClosed?.(payload));
     socket.on('lobby:kicked', (payload) => this.callbacks?.onLobbyKicked?.(payload));
+    socket.on('lobby:notice', (payload) => this.callbacks?.onLobbyNotice?.(payload));
     socket.on('match:callout', (callout) => this.callbacks?.onQuickCallout?.(callout));
     socket.on('chat:message', (msg) => this.callbacks?.onChatMessage(msg));
     socket.on('emote:played', (p) => this.callbacks?.onEmote?.(p));

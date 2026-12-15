@@ -855,6 +855,8 @@ export class MatchManager {
   ): ActionAck<{
     matchId: string;
     kickedPlayerId: string;
+    kickedPlayerName: string;
+    hostName: string;
     snapshot: MatchRoomSnapshot;
     victorySnapshot?: MatchRoomSnapshot;
   }> {
@@ -879,9 +881,13 @@ export class MatchManager {
         code: 'MATCH_COMPLETED',
       };
     }
-    if (!match.players.has(targetPlayerId)) {
+    const targetPlayer = match.players.get(targetPlayerId);
+    if (!targetPlayer) {
       return { ok: false, error: 'Player is not in this squad.', code: 'PLAYER_NOT_FOUND' };
     }
+    const hostPlayer = match.players.get(hostId);
+    const kickedPlayerName = targetPlayer.displayName;
+    const hostName = hostPlayer?.displayName ?? 'Host';
 
     match.bannedPlayerIds.add(targetPlayerId);
     match.players.delete(targetPlayerId);
@@ -903,6 +909,8 @@ export class MatchManager {
       data: {
         matchId: match.matchId,
         kickedPlayerId: targetPlayerId,
+        kickedPlayerName,
+        hostName,
         snapshot: this.toSnapshot(match),
         victorySnapshot,
       },

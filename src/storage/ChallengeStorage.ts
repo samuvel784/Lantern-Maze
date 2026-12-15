@@ -131,3 +131,38 @@ export function recordWeeklyCompletion(
   saveWeeklyChallenge(result.record, storage);
   return result;
 }
+
+const PROCEDURAL_COMPLETIONS_KEY = 'labyrinth_procedural_completions_v1';
+
+/** Locally remembered Daily / Weekly / Endless maze ids the player has finished. */
+export function loadProceduralCompletions(storage?: StorageLike | null): string[] {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return [];
+  try {
+    const raw = store.getItem(PROCEDURAL_COMPLETIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function recordProceduralCompletion(
+  mazeId: string,
+  storage?: StorageLike | null,
+): string[] {
+  const current = loadProceduralCompletions(storage);
+  if (current.includes(mazeId)) return current;
+  const next = [...current, mazeId].slice(-400);
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  try {
+    store?.setItem(PROCEDURAL_COMPLETIONS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage restrictions.
+  }
+  return next;
+}

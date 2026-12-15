@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Post-win flow**: the celebration banner now lasts 60 seconds with the gameplay HUD hidden and a bottom-right Continue button. Squad runs wait until every connected runner escapes, then show the full roster with placement, time, medal/status, and each player's own explored route map. Result layouts are scrollbar-free and fit landscape and compact portrait screens.
+- **Map Collection**: current Daily and Weekly mazes are added automatically under their difficulty with Daily/Weekly and Completed badges; Daily/Weekly controls remain in Solo Preparation. Free Play has been removed.
+- **Settings**: Device Mode (Mobile / PC-Laptop) replaces touch-control Auto/On/Off. Mobile is the default and shows all on-screen controllers; PC-Laptop hides them. Edit Layout now sits at the top of Settings.
+- **Lantern & lighting**: `G` cycles Off → Wide → Focused Beam; duplicate `F`/toggle controls are removed. Fixed decorative wall torches, flames, and torch point lights are gone; the player lantern and base scene lighting remain.
+- **Relic Hunt & Ghost rules**: collectible relics, sealed-exit gates, ghost traces, HUD entries, and prompts appear only when those rules are selected before the match.
+- **Controls**: `P` releases mouse look; `Esc` exits fullscreen. Normal text selection, copy, and paste work across menus while the gameplay HUD stays non-selectable.
+- **Squad notifications**: remaining teammates see neutral notices when a player is kicked (`HostName kicked PlayerName`) or leaves (`PlayerName left the room`).
+- **Responsive polish**: lobby promo card removed, chip rows wrap without horizontal scroll, and screens are tuned for mobile portrait/landscape, tablet, laptop, and desktop.
+
+### Removed
+- Photo Mode, near-exit proximity cues, and the sealed-exit relic proximity hint.
+
 ## 1.1.0 — December 15, 2026
 
 ### Added

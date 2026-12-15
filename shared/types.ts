@@ -495,6 +495,7 @@ export interface ServerToClientEvents {
   'match:victory': (snapshot: MatchRoomSnapshot) => void;
   'match:closed': (payload: { reason: string }) => void;
   'lobby:kicked': (payload: { matchId: string; reason: string }) => void;
+  'lobby:notice': (payload: { matchId: string; text: string }) => void;
   'match:callout': (callout: QuickCalloutEvent) => void;
   'chat:message': (message: ChatMessage) => void;
   'emote:played': (payload: { playerId: string; kind: string }) => void;

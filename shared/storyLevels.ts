@@ -202,7 +202,7 @@ export function buildMazeBriefing(maze: MazeDefinition, ctx: BriefingContext): M
     'Press Q to drop a flare and mark paths you have already tried.',
     ctx.mode === 'squad'
       ? 'Press V to ping a spot for your teammates, and C for quick callouts.'
-      : 'Press F to toggle your torch, and R to run.',
+      : 'Press G to cycle your lantern light, and R to run.',
   ];
 
   const story = maze.story;

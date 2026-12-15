@@ -29,7 +29,7 @@ import {
   RefreshCw,
   Send,
   Settings,
-  Sparkles,
+
   Trophy,
   UserCheck,
   UserPlus,
@@ -55,7 +55,7 @@ import { InviteModal } from './InviteModal.tsx';
 import { GhostChallengeModal } from './GhostChallengeModal.tsx';
 import { VirtualSprintJoystick } from './VirtualSprintJoystick.tsx';
 
-export type LobbyQueueMode = 'campaign' | 'freeplay' | 'private';
+export type LobbyQueueMode = 'campaign' | 'private';
 
 interface LobbyHubProps {
   profile: LocalProfile;
@@ -69,6 +69,8 @@ interface LobbyHubProps {
   localPlayerId: string;
   isSearching: boolean;
   errorMessage: string | null;
+  /** Neutral room activity notice (teammate kicked / left). */
+  noticeMessage?: string | null;
   voiceStatus: VoiceStatusSnapshot;
   peerVoiceStates: Record<string, { micEnabled: boolean; muted: boolean; speakerEnabled?: boolean }>;
   messages: ChatMessage[];
@@ -123,7 +125,6 @@ const MODE_OPTIONS: {
   onlineOnly?: boolean;
 }[] = [
   { id: 'campaign', label: 'Campaign', sub: '30-Level Story', icon: Trophy },
-  { id: 'freeplay', label: 'Free Play', sub: 'Solo Any Map', icon: Sparkles },
   { id: 'private', label: 'Squad Room', sub: 'Friends · Room Code', icon: Users, onlineOnly: true },
 ];
 
@@ -152,6 +153,7 @@ export function LobbyHub({
   localPlayerId,
   isSearching,
   errorMessage,
+  noticeMessage,
   voiceStatus,
   peerVoiceStates,
   messages,
@@ -185,7 +187,7 @@ export function LobbyHub({
   onSetTouchSprint,
   onLobbyDragStateChange,
   hudLayout,
-  touchControlsMode = 'auto',
+  touchControlsMode = 'mobile',
   under13Restricted = false,
   onOpenHandbook,
   inviteCode = null,
@@ -400,7 +402,7 @@ export function LobbyHub({
       }
       return localPlayer?.ready ? 'Cancel Ready' : 'Ready Up';
     }
-    if (queueMode === 'campaign' || queueMode === 'freeplay') return 'Enter Maze';
+    if (queueMode === 'campaign') return 'Enter Maze';
     return 'Create Squad Code';
   })();
 
@@ -409,7 +411,6 @@ export function LobbyHub({
     (inSquadRoom && isHost && !allGuestsReady) ||
     (!inSquadRoom &&
       queueMode !== 'campaign' &&
-      queueMode !== 'freeplay' &&
       (!connected || under13Restricted));
 
   const handlePrimaryPress = () => {
@@ -421,7 +422,7 @@ export function LobbyHub({
   };
 
   return (
-    <div className="safe-area-hud pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-3 sm:p-4 select-none">
+    <div className="safe-area-hud pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
       {/* 3D Scene Viewport Orbit Overlay */}
       <div
         className="pointer-events-auto absolute inset-0 z-0 cursor-grab active:cursor-grabbing"
@@ -499,15 +500,19 @@ export function LobbyHub({
         </div>
       </header>
 
-      {/* Error Message Toast */}
-      {errorMessage && (
+      {/* Error / room notice toast */}
+      {errorMessage ? (
         <div className="pointer-events-auto mx-auto max-w-sm rounded-xl border border-[#e86a28]/50 bg-[#1f120e] px-3.5 py-2 text-xs text-[#f7b08a] shadow-xl">
           {errorMessage}
         </div>
-      )}
+      ) : noticeMessage ? (
+        <div className="pointer-events-auto mx-auto max-w-sm rounded-xl border border-[#d4a037]/45 bg-[#14110b] px-3.5 py-2 text-xs text-[#f4c55b] shadow-xl">
+          {noticeMessage}
+        </div>
+      ) : null}
 
       {/* Custom-Positioned Joystick Overlay (when customized in Settings) */}
-      {touchControlsMode !== 'off' && hudLayout?.customized && (
+      {touchControlsMode === 'mobile' && hudLayout?.customized && (
         <div
           style={{
             left: `${hudLayout.controls.joystick.x * 100}%`,
@@ -528,7 +533,7 @@ export function LobbyHub({
       <footer className="relative z-10 flex items-end justify-between gap-2 sm:gap-3">
         {/* Left: Unified Virtual Joystick & Drag-Up Sprint Lock (Default Position shifted slightly right & up) */}
         <div className="pointer-events-auto flex items-end">
-          {touchControlsMode !== 'off' && !hudLayout?.customized && (
+          {touchControlsMode === 'mobile' && !hudLayout?.customized && (
             <div className="origin-bottom-left scale-[0.84] sm:scale-100 pl-2 pb-2 sm:pl-6 sm:pb-5">
               <VirtualSprintJoystick
                 variant="lobby"
@@ -600,7 +605,7 @@ export function LobbyHub({
 
               {/* Compact 3-Mode Row */}
               {!inSquadRoom && (
-                <div className="mb-2 grid grid-cols-3 gap-1.5">
+                <div className="mb-2 grid grid-cols-2 gap-1.5">
                   {MODE_OPTIONS.map((m) => {
                     const active = queueMode === m.id;
                     const blocked = Boolean(m.onlineOnly && (!connected || under13Restricted));
@@ -874,22 +879,6 @@ export function LobbyHub({
                     );
                   })}
                 </div>
-              )}
-
-              {/* Friendly nudge to bring friends in */}
-              {!match && !inSquadRoom && queueMode !== 'private' && (
-                <button
-                  type="button"
-                  onClick={() => onSelectMode('private')}
-                  className="mt-2 flex w-full items-center gap-2 rounded-xl border border-[#d4a037]/30 bg-[#15120b] px-3 py-2 text-left text-[11px] text-[#cbbda4] hover:border-[#d4a037]/60 hover:text-[#f4c55b]"
-                >
-                  <Users className="h-3.5 w-3.5 shrink-0 text-[#d4a037]" />
-                  <span className="flex-1">
-                    <span className="font-semibold text-[#f2ece1]">2 friends = 2× fun.</span>{' '}
-                    Create a squad code or join one.
-                  </span>
-                  <span className="font-semibold text-[#f4c55b]">Squad →</span>
-                </button>
               )}
 
               {/* Squad / Team Code Row */}
@@ -1177,7 +1166,7 @@ export function LobbyHub({
 
               {/* Rules Row: sky and weather are fixed per maze and not editable */}
               <div className="mt-2 border-t border-white/8 pt-2 space-y-1.5">
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     disabled={!isHost}

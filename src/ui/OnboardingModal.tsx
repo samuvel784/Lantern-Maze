@@ -242,7 +242,7 @@ export function OnboardingModal({ profile, onComplete }: OnboardingModalProps) {
             </ul>
 
             <div ref={agreeRef} className="space-y-2 pb-1">
-            <label className="flex cursor-pointer select-none items-start gap-2.5 pt-1">
+            <label className="flex cursor-pointer items-start gap-2.5 pt-1">
               <input
                 type="checkbox"
                 checked={acceptedRules}

@@ -19,8 +19,8 @@
     overscroll-behavior: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    -webkit-user-select: none;
-    user-select: none;
+    -webkit-user-select: text;
+    user-select: text;
     background-color: #06070a;
     color: #f2ece1;
     font-family: var(--font-sans);
@@ -31,6 +31,17 @@
     -webkit-user-select: text;
     user-select: text;
   }
+}
+
+/* No visible scrollbars anywhere in the game (content can still scroll by touch/wheel). */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .font-display {
