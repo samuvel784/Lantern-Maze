@@ -121,6 +121,25 @@ export interface StartBoardText {
   rules: string[];
 }
 
+/** Static welcome shown on the lobby board before a match starts. */
+export const LOBBY_WELCOME_BOARD_TEXT: StartBoardText = {
+  title: 'Welcome to Lantern Maze',
+  goal: 'Enjoy the game with your friends! Voice chat works best on a stable connection, so keep your network strong. The game is still growing with new mazes and features — thank you for playing and supporting us!',
+  rules: [],
+};
+
+/**
+ * Board text for the current screen: a welcome message in the lobby, and the
+ * maze goal / active rules once a run begins.
+ */
+export function getStartBoardText(
+  maze: MazeDefinition,
+  ctx: BriefingContext,
+  inLobby: boolean,
+): StartBoardText {
+  return inLobby ? LOBBY_WELCOME_BOARD_TEXT : buildStartBoardText(maze, ctx);
+}
+
 /**
  * Short, location-free text for the in-world start board. It reuses the same
  * briefing the pre-run popup uses, so the two can never disagree.

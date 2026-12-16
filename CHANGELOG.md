@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- **Lobby welcome board**: before a match starts, the in-world board beside the squad shows a welcome message and friendly note about voice chat and upcoming mazes; once a run starts it switches back to the maze title, goal and active rules.
 - **Run timing**: the starting gate intro now lasts **10 seconds**. The solo stopwatch starts when you step from the courtyard into the maze and stops at the exit (the walk-in is no longer counted). Co-op squads share one timer that starts when the first connected teammate enters, keeps running after individual exits, stops when the last connected teammate exits, and gives every member the same final squad time while placement still follows exit order. Maze Royale stays an individual race: the shared clock starts on first entry and each racer's own time freezes at their exit.
 - **Post-win flow**: the celebration banner now lasts 60 seconds with the gameplay HUD hidden and a bottom-right Continue button. Squad runs wait until every connected runner escapes, then show the full roster with placement, time, medal/status, and each player's own explored route map. Result layouts are scrollbar-free and fit landscape and compact portrait screens.
 - **Map Collection**: current Daily and Weekly mazes are added automatically under their difficulty with Daily/Weekly and Completed badges; Daily/Weekly controls remain in Solo Preparation. Free Play has been removed.

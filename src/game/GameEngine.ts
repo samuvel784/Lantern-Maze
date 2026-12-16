@@ -22,7 +22,7 @@ import {
   pickRandomWeather,
 } from '../../shared/mazeMechanics.ts';
 import { validateMazeDefinition } from '../../shared/mazeValidator.ts';
-import { buildStartBoardText } from '../../shared/storyLevels.ts';
+import { getStartBoardText } from '../../shared/storyLevels.ts';
 import { getSpawnWorldPosition } from '../../shared/spawns.ts';
 import type { QuickCalloutTone } from '../../shared/callouts.ts';
 import type {
@@ -680,18 +680,22 @@ export class GameEngine {
     this.refreshStartBoard();
   }
 
-  /** Keeps the in-world start board in sync with the maze and the active rules. */
+  /** Keeps the in-world start board in sync with the screen, maze and active rules. */
   private refreshStartBoard(): void {
     if (!this.mazeRenderer || !this.activeMaze) return;
     this.mazeRenderer.setStartBoardText(
-      buildStartBoardText(this.activeMaze, {
-        mode: this.mode === 'multiplayer' ? 'squad' : 'solo',
-        rules: {
-          ghost: this.activeRules.ghostEnabled,
-          marble: this.activeRules.relicHunt && (this.activeMaze.relics?.length ?? 0) > 0,
-          royale: this.activeRules.royale,
+      getStartBoardText(
+        this.activeMaze,
+        {
+          mode: this.mode === 'multiplayer' ? 'squad' : 'solo',
+          rules: {
+            ghost: this.activeRules.ghostEnabled,
+            marble: this.activeRules.relicHunt && (this.activeMaze.relics?.length ?? 0) > 0,
+            royale: this.activeRules.royale,
+          },
         },
-      }),
+        this.mode === 'lobbyDiorama',
+      ),
     );
   }
 

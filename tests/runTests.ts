@@ -140,7 +140,7 @@ import {
   sanitizeLanternColor,
   sanitizeQuickChatMacros,
 } from '../src/storage/SettingsStorage.ts';
-import { buildStartBoardText } from '../shared/storyLevels.ts';
+import { buildStartBoardText, getStartBoardText, LOBBY_WELCOME_BOARD_TEXT } from '../shared/storyLevels.ts';
 import { hasProfanity, maskProfanity } from '../shared/profanity.ts';
 import { buildPlayerReport } from '../src/ui/reportText.ts';
 import {
@@ -2068,6 +2068,13 @@ async function run(): Promise<void> {
 
   // 29. Start board text never leaks the exit or hidden item locations
   await test('Start board text has no coordinates or hidden-location hints', () => {
+    assert.equal(LOBBY_WELCOME_BOARD_TEXT.title, 'Welcome to Lantern Maze');
+    assert.equal(
+      LOBBY_WELCOME_BOARD_TEXT.goal,
+      'Enjoy the game with your friends! Voice chat works best on a stable connection, so keep your network strong. The game is still growing with new mazes and features — thank you for playing and supporting us!',
+    );
+    assert.equal(LOBBY_WELCOME_BOARD_TEXT.rules.length, 0);
+    assert.ok(LOBBY_WELCOME_BOARD_TEXT.goal.length <= 260, 'welcome message fits the board at body size');
     const ruleSets = [
       { ghost: false, marble: false, royale: false },
       { ghost: true, marble: true, royale: true },
@@ -2075,7 +2082,18 @@ async function run(): Promise<void> {
     for (const maze of MAZES) {
       for (const rules of ruleSets) {
         for (const mode of ['solo', 'squad'] as const) {
-          const board = buildStartBoardText(maze, { mode, rules });
+          const ctx = { mode, rules };
+          const board = buildStartBoardText(maze, ctx);
+          assert.deepEqual(
+            getStartBoardText(maze, ctx, true),
+            LOBBY_WELCOME_BOARD_TEXT,
+            `${maze.id} lobby board shows the static welcome message`,
+          );
+          assert.deepEqual(
+            getStartBoardText(maze, ctx, false),
+            board,
+            `${maze.id} run board keeps the maze briefing`,
+          );
           const full = [board.title, board.goal, ...board.rules].join(' ');
           const descriptive = [board.goal, ...board.rules].join(' ');
           assert.ok(board.title.length > 0, `${maze.id} has a title`);
