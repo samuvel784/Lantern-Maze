@@ -1816,7 +1816,7 @@ async function run(): Promise<void> {
     assert.equal(DEFAULT_QUICK_CHAT_MACROS.length, 6);
 
     // Reserved game keys are blocked from macro binding
-    for (const reserved of ['KeyW', 'KeyR', 'KeyF', 'KeyG', 'KeyQ', 'KeyV', 'KeyE', 'KeyC', 'KeyT', 'Space', 'Escape']) {
+    for (const reserved of ['KeyW', 'KeyR', 'KeyF', 'KeyG', 'KeyQ', 'KeyP', 'KeyV', 'KeyE', 'KeyC', 'KeyT', 'Space', 'Escape']) {
       assert.equal(isReservedGameKeyCode(reserved), true);
       assert.equal(isSupportedMacroKeyCode(reserved), false);
     }

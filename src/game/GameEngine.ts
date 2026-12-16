@@ -520,8 +520,8 @@ export class GameEngine {
     if (e.code === 'KeyG') {
       this.toggleLanternMode();
     } else if (e.code === 'KeyP') {
-      // Dedicated mouse-look release key; Esc stays reserved for fullscreen.
-      this.playerController.releasePointerLock(true);
+      // Toggle mouse look; Esc stays reserved for the browser-level exit.
+      this.togglePointerLock();
     } else if (e.code === 'KeyQ') {
       this.deployTrailMarker();
     } else if (e.code === 'KeyV') {
@@ -2366,6 +2366,16 @@ export class GameEngine {
 
   requestPointerLock(): void {
     this.playerController.requestPointerLock();
+  }
+
+  /** Toggles mouse look: locked -> release, unlocked -> request the lock again. */
+  togglePointerLock(): void {
+    if ((this.mode !== 'solo' && this.mode !== 'multiplayer') || this.paused) return;
+    if (this.playerController.isPointerLocked) {
+      this.playerController.releasePointerLock(true);
+    } else {
+      this.playerController.requestPointerLock();
+    }
   }
 
   unlockPointerForOverlay(): void {

@@ -892,9 +892,9 @@ export function SurvivalHandbookModal({
                       P
                     </kbd>
                     <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Release Mouse Look</span>
+                      <span className="font-semibold text-[#f2ece1]">Toggle Mouse Look</span>
                       <p className="text-[10px] text-[#b8a88a]">
-                        Unlocks the cursor · Esc exits fullscreen
+                        Locks or releases the cursor · F toggles fullscreen
                       </p>
                     </div>
                   </div>

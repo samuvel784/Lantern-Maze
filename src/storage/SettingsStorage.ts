@@ -246,6 +246,7 @@ const RESERVED_GAME_KEY_CODES = new Set([
   'KeyF',
   'KeyG',
   'KeyQ',
+  'KeyP',
   'KeyV',
   'KeyE',
   'KeyC',

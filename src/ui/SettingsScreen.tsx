@@ -916,7 +916,9 @@ export function SettingsScreen({
                 onChange={(v) => updateField('reducedMotion', v)}
               />
               <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2">
-                <span className="text-xs text-[#c6c1b8]">Fullscreen (Esc or double Back to exit)</span>
+                <span className="text-xs text-[#c6c1b8]">
+                  Fullscreen (F toggle, Esc or double Back to exit)
+                </span>
                 <button
                   type="button"
                   onClick={() => {

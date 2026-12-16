@@ -43,11 +43,17 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
         keywords: 'arrow keys camera turn pitch look',
       },
       {
-        id: 'release-mouse',
-        label: 'Release Mouse Look',
+        id: 'toggle-mouse-look',
+        label: 'Toggle Mouse Look',
         keyLabel: 'P',
         accent: 'ember',
-        keywords: 'pointer unlock cursor free mouse look bag handbook settings audio',
+        keywords: 'pointer lock unlock toggle cursor free mouse look bag handbook settings audio',
+      },
+      {
+        id: 'toggle-fullscreen',
+        label: 'Toggle Fullscreen',
+        keyLabel: 'F',
+        keywords: 'fullscreen window enter exit toggle',
       },
       {
         id: 'exit-fullscreen',

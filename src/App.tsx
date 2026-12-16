@@ -1220,6 +1220,34 @@ export default function App() {
     pointerLockFallback,
   ]);
 
+  // Global fullscreen toggle: F enters/exits fullscreen. Esc stays browser-owned.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyF' || e.repeat || e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (screenRef.current !== 'playing') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!landscape.fullscreenSupported) return;
+      e.preventDefault();
+      if (isFullscreenActive()) {
+        void exitLandscapeFullscreen();
+      } else {
+        void enterLandscapeFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [landscape.fullscreenSupported]);
+
   const handleUpdateSettings = useCallback((next: PlayerSettings) => {
     setSettings(next);
     saveSettings(next);

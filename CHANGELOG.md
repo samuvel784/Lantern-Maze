@@ -11,7 +11,7 @@
 - **Profile labels**: character names and suit tie/accent colour names wrap instead of being truncated, across the profile, identity and onboarding screens.
 - **Map collection numbering**: Daily/Weekly and Endless maps no longer show the placeholder `#99`; they are labelled `Daily`, `Weekly` or `Endless` in the atlas, lobby, HUD, victory screen and best-time history, and the atlas header now separates story worlds from challenges.
 - **Relic Hunt & Ghost rules**: collectible relics, sealed-exit gates, ghost traces, HUD entries, and prompts appear only when those rules are selected before the match.
-- **Controls**: `P` releases mouse look; `Esc` exits fullscreen. Normal text selection, copy, and paste work across menus while the gameplay HUD stays non-selectable.
+- **Controls**: `P` toggles mouse look on and off, `F` toggles fullscreen, and `Esc` remains the browser-level exit for both. Normal text selection, copy, and paste work across menus while the gameplay HUD stays non-selectable.
 - **Squad notifications**: remaining teammates see neutral notices when a player is kicked (`HostName kicked PlayerName`) or leaves (`PlayerName left the room`).
 - **Responsive polish**: lobby promo card removed, chip rows wrap without horizontal scroll, and screens are tuned for mobile portrait/landscape, tablet, laptop, and desktop.
 

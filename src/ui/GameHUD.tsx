@@ -1091,8 +1091,8 @@ export function GameHUD({
             className="pointer-events-auto rounded-lg border border-[#d4a037]/40 bg-[#0e1014]/88 px-4 py-2 text-xs text-[#f2ece1] hover:border-[#d4a037]"
           >
             {pointerLockFallback
-              ? 'Drag mouse or use Arrow keys to look - G Light / P release mouse'
-              : 'Click here to lock mouse look - P release mouse / Esc fullscreen'}
+              ? 'Drag mouse or use Arrow keys to look - G Light / P toggle mouse look'
+              : 'Click here to lock mouse look - P toggle mouse look / F fullscreen'}
           </button>
         )}
       </div>
@@ -1167,8 +1167,8 @@ export function GameHUD({
           {!touchActive && (
             <p className="hidden xl:block font-mono-tabular text-[11px] text-[#9ca3af] bg-[#0e1014]/80 px-3 py-2 rounded-md border border-white/10">
               {isSolo
-                ? 'G Light - P Release Mouse - Q Flare - V Ping'
-                : 'G Light - P Release Mouse - Q Flare - V Ping - C Callouts - T Chat'}
+                ? 'G Light - P Mouse Look - F Fullscreen - Q Flare - V Ping'
+                : 'G Light - P Mouse Look - F Fullscreen - Q Flare - V Ping - C Callouts - T Chat'}
             </p>
           )}
         </div>
