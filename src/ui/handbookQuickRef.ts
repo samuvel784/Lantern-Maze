@@ -31,6 +31,12 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
         keywords: 'sprint dash speed fast toggle hold',
       },
       {
+        id: 'jump',
+        label: 'Jump (local hop)',
+        keyLabel: 'Space / RB',
+        keywords: 'jump hop leap vertical spacebar space gamepad rb bumper bounce',
+      },
+      {
         id: 'mouse-look',
         label: '360° Camera Look',
         keyLabel: 'Mouse / Drag',
@@ -90,7 +96,7 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
         id: 'lever-plate',
         label: 'Pull Lever / Pressure Plate',
         keyLabel: 'E / Step On',
-        keywords: 'switch gate door interact latch timer relic',
+        keywords: 'switch gate door interact use lever latch timer relic',
       },
     ],
   },

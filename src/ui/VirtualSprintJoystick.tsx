@@ -1,4 +1,4 @@
-import { ChevronUp, Lock, Wind } from 'lucide-react';
+import { ArrowUp, ChevronUp, Lock, Wind } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -11,6 +11,8 @@ import {
 interface VirtualSprintJoystickProps {
   onMove?: (x: number, y: number) => void;
   onSprintLockChange?: (locked: boolean) => void;
+  /** Local cosmetic jump (mobile Jump button beside the joystick). */
+  onJump?: () => void;
   variant?: 'lobby' | 'hud';
   paused?: boolean;
 }
@@ -18,6 +20,7 @@ interface VirtualSprintJoystickProps {
 export function VirtualSprintJoystick({
   onMove,
   onSprintLockChange,
+  onJump,
   variant = 'hud',
   paused = false,
 }: VirtualSprintJoystickProps) {
@@ -37,6 +40,9 @@ export function VirtualSprintJoystick({
 
   const onSprintLockChangeRef = useRef(onSprintLockChange);
   onSprintLockChangeRef.current = onSprintLockChange;
+
+  const onJumpRef = useRef(onJump);
+  onJumpRef.current = onJump;
 
   const getMaxRadius = useCallback(() => {
     const rect = joyBaseRef.current?.getBoundingClientRect();
@@ -217,6 +223,20 @@ export function VirtualSprintJoystick({
     applySprintLocked(!sprintLockedRef.current, true);
   };
 
+  const handleJumpPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (paused) return;
+    onJumpRef.current?.();
+  };
+
+  const handleJumpClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    // Pointer presses already jumped on pointer-down; only keyboard activation
+    // (Enter/Space on the focused button) reaches here with detail === 0.
+    if (e.detail === 0 && !paused) onJumpRef.current?.();
+  };
+
   const baseSizeClass =
     variant === 'lobby'
       ? 'h-20 w-20 sm:h-24 sm:w-24'
@@ -237,8 +257,9 @@ export function VirtualSprintJoystick({
   return (
     <div
       onMouseDown={stopMouseBubble}
-      className="pointer-events-auto relative flex flex-col items-center select-none touch-none"
+      className="pointer-events-auto relative flex items-end gap-2 select-none touch-none"
     >
+      <div className="flex flex-col items-center">
       {/* Run / Sprint Lock Button positioned directly above joystick */}
       <button
         ref={sprintBtnRef}
@@ -325,6 +346,24 @@ export function VirtualSprintJoystick({
           }`}
         />
       </div>
+      </div>
+
+      {onJump && (
+        <button
+          type="button"
+          onPointerDown={handleJumpPointerDown}
+          onMouseDown={stopMouseBubble}
+          onClick={handleJumpClick}
+          aria-label="Jump"
+          title="Jump (Space / gamepad RB)"
+          className="mb-0.5 flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 flex-col items-center justify-center rounded-full border border-[#d4a037]/55 bg-[#0e1014]/88 text-[#f4c55b] shadow-lg transition-transform duration-100 active:scale-95 active:border-[#f4c55b] active:bg-[#d4a037] active:text-[#0e1014]"
+        >
+          <ArrowUp className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+          <span className="mt-0.5 text-[8px] sm:text-[9px] font-bold uppercase tracking-wider leading-none">
+            Jump
+          </span>
+        </button>
+      )}
     </div>
   );
 }

@@ -920,15 +920,21 @@ export function SurvivalHandbookModal({
                   </div>
 
                   <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                        E
-                      </kbd>
-                      <span className="text-[#a39480]">/</span>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                        Space
-                      </kbd>
+                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
+                      Space
+                    </kbd>
+                    <div className="text-right">
+                      <span className="font-semibold text-[#f2ece1]">Jump</span>
+                      <p className="text-[10px] text-[#b8a88a]">
+                        Local hop in the lobby or maze - never bypasses walls, gates or timers
+                      </p>
                     </div>
+                  </div>
+
+                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
+                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
+                      E
+                    </kbd>
                     <div className="text-right">
                       <span className="font-semibold text-[#f2ece1]">Pull Switch Lever</span>
                       <p className="text-[10px] text-[#b8a88a]">Opens linked stone gates</p>
@@ -1153,7 +1159,7 @@ export function SurvivalHandbookModal({
                 <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
                   <h4 className="font-bold text-[#f4c55b]">Lever Switches</h4>
                   <p className="text-[#b8a88a] text-[11px] leading-relaxed">
-                    Mounted on stone pillars. Approach within 3 meters and press [Space] to throw the
+                    Mounted on stone pillars. Approach within 3 meters and press [E] to throw the
                     lever. Activates a 24-second gate mechanism.
                   </p>
                 </div>

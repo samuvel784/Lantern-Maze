@@ -105,6 +105,7 @@ interface LobbyHubProps {
   onSendChat: (text: string) => void;
   onSetVirtualJoystick?: (x: number, y: number) => void;
   onSetTouchSprint?: (active: boolean) => void;
+  onJump?: () => void;
   onLobbyDragStateChange?: (dragging: boolean) => void;
   hudLayout?: CustomHudLayout;
   touchControlsMode?: TouchControlsMode;
@@ -186,6 +187,7 @@ export function LobbyHub({
   onSendChat,
   onSetVirtualJoystick,
   onSetTouchSprint,
+  onJump,
   onLobbyDragStateChange,
   hudLayout,
   touchControlsMode = 'mobile',
@@ -526,6 +528,7 @@ export function LobbyHub({
             variant="lobby"
             onMove={onSetVirtualJoystick}
             onSprintLockChange={onSetTouchSprint}
+            onJump={onJump}
           />
         </div>
       )}
@@ -540,6 +543,7 @@ export function LobbyHub({
                 variant="lobby"
                 onMove={onSetVirtualJoystick}
                 onSprintLockChange={onSetTouchSprint}
+                onJump={onJump}
               />
             </div>
           )}

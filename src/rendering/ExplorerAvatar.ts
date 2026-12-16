@@ -82,6 +82,10 @@ export class ExplorerAvatar {
   private isSprinting = false;
   private walkPhase = 0;
   private idlePhase = Math.random() * Math.PI * 2;
+  /** Cosmetic jump height (lobby / local preview); remote avatars stay grounded. */
+  private targetAirOffset = 0;
+  private currentAirOffset = 0;
+  private airBlend = 0;
 
   private readonly bodyGroup = new THREE.Group();
   private readonly torsoGroup = new THREE.Group();
@@ -918,6 +922,9 @@ export class ExplorerAvatar {
     this.targetPitch = pitch;
     this.currentPitch = pitch;
     this.bodyGroup.rotation.y = yaw;
+    this.targetAirOffset = 0;
+    this.currentAirOffset = 0;
+    this.airBlend = 0;
   }
 
   pushRemoteState(
@@ -927,12 +934,14 @@ export class ExplorerAvatar {
     moving: boolean,
     sprinting: boolean,
     pitch = 0,
+    airOffset = 0,
   ): void {
     this.targetPos.set(x, 0, z);
     this.targetYaw = yaw;
     this.targetPitch = pitch;
     this.isMoving = moving;
     this.isSprinting = sprinting;
+    this.targetAirOffset = Math.max(0, airOffset);
   }
 
   getCurrentYaw(): number {
@@ -960,6 +969,23 @@ export class ExplorerAvatar {
     const alpha = 1 - Math.exp(-14 * dt);
     this.group.position.x = THREE.MathUtils.lerp(prevX, this.targetPos.x, alpha);
     this.group.position.z = THREE.MathUtils.lerp(prevZ, this.targetPos.z, alpha);
+
+    // Cosmetic jump height: lift the body, keep the contact shadow on the ground.
+    const airAlpha = 1 - Math.exp(-22 * dt);
+    this.currentAirOffset = THREE.MathUtils.lerp(
+      this.currentAirOffset,
+      this.targetAirOffset,
+      airAlpha,
+    );
+    if (this.targetAirOffset <= 0.001 && this.currentAirOffset < 0.012) {
+      this.currentAirOffset = 0;
+    }
+    this.group.position.y = this.currentAirOffset;
+    if (this.shadowDiscRef) {
+      this.shadowDiscRef.position.y = 0.015 - this.currentAirOffset;
+      const shrink = 1 - Math.min(0.45, this.currentAirOffset * 0.36);
+      this.shadowDiscRef.scale.set(shrink, 1, shrink);
+    }
 
     const movedDistance = Math.hypot(
       this.group.position.x - prevX,
@@ -1068,6 +1094,32 @@ export class ExplorerAvatar {
         );
         this.torsoGroup.rotation.y = THREE.MathUtils.lerp(this.torsoGroup.rotation.y, 0, idleBlend);
         this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y, headScan, idleBlend);
+      }
+
+      // Airborne jump pose: tucked legs, lifted arms and a trailing lantern.
+      const airborne = this.currentAirOffset > 0.035 || this.targetAirOffset > 0.035;
+      this.airBlend = THREE.MathUtils.lerp(
+        this.airBlend,
+        airborne ? 1 : 0,
+        1 - Math.exp(-16 * dt),
+      );
+      if (this.airBlend > 0.01) {
+        const t = this.airBlend;
+        const blendPose = (cur: number, target: number) =>
+          THREE.MathUtils.lerp(cur, target, t);
+        this.leftLegPivot.rotation.x = blendPose(this.leftLegPivot.rotation.x, -0.46);
+        this.rightLegPivot.rotation.x = blendPose(this.rightLegPivot.rotation.x, 0.26);
+        this.leftShinPivot.rotation.x = blendPose(this.leftShinPivot.rotation.x, 0.95);
+        this.rightShinPivot.rotation.x = blendPose(this.rightShinPivot.rotation.x, 0.58);
+        this.leftArmPivot.rotation.x = blendPose(this.leftArmPivot.rotation.x, -0.55);
+        this.leftArmPivot.rotation.z = blendPose(this.leftArmPivot.rotation.z, 0.34);
+        this.leftForearmPivot.rotation.x = blendPose(this.leftForearmPivot.rotation.x, 0.5);
+        this.rightArmPivot.rotation.x = blendPose(this.rightArmPivot.rotation.x, 0.08);
+        this.rightArmPivot.rotation.z = blendPose(this.rightArmPivot.rotation.z, -0.08);
+        this.rightForearmPivot.rotation.x = blendPose(this.rightForearmPivot.rotation.x, 0.56);
+        this.lanternPivot.rotation.x = blendPose(this.lanternPivot.rotation.x, -0.58);
+        this.torsoGroup.rotation.x = blendPose(this.torsoGroup.rotation.x, -0.04);
+        this.torsoGroup.rotation.y = blendPose(this.torsoGroup.rotation.y, 0);
       }
 
       this.skinAnimate?.(performance.now() / 1000, this.isMoving);

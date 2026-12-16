@@ -435,6 +435,25 @@ export function clearChallengeGhostTrace(mazeId: string, relicHunt: boolean, sto
   }
 }
 
+/**
+ * Picks the ghost trace to race at the start of a run. Ghost mode must be on
+ * and the run must be solo; otherwise no stored PB or imported ghost is used.
+ * An imported friend ghost still takes priority over the local PB.
+ */
+export function loadSpawnGhostTrace(opts: {
+  isSolo: boolean;
+  ghostEnabled: boolean;
+  mazeId: string;
+  relicHunt: boolean;
+  storage?: Storage;
+}): GhostTrace | null {
+  if (!opts.isSolo || !opts.ghostEnabled) return null;
+  return (
+    loadChallengeGhostTrace(opts.mazeId, opts.relicHunt, opts.storage) ??
+    loadGhostTrace(opts.mazeId, opts.relicHunt, opts.storage)
+  );
+}
+
 export function hasChallengeGhostTrace(mazeId: string, relicHunt: boolean, storage?: Storage): boolean {
   return loadChallengeGhostTrace(mazeId, relicHunt, storage) !== null;
 }

@@ -7,6 +7,7 @@ import {
   isAtExit,
   isInExitAlcove,
   isInStartingCourtyard,
+  resolveLobbyCollision,
   worldToGrid,
 } from '../../shared/collision.ts';
 import { MAZES } from '../../shared/mazeData/index.ts';
@@ -60,8 +61,7 @@ import { MazeRenderer, type ExitBoardEntry } from '../rendering/MazeRenderer.ts'
 import { SceneManager } from '../rendering/SceneManager.ts';
 import { WeatherSystem } from '../rendering/WeatherSystem.ts';
 import {
-  loadChallengeGhostTrace,
-  loadGhostTrace,
+  loadSpawnGhostTrace,
   sampleGhostAtTime,
   saveGhostTraceIfPersonalBest,
 } from '../storage/GhostStorage.ts';
@@ -547,6 +547,14 @@ export class GameEngine {
     }
   }
 
+  /** Triggers the local cosmetic jump (Space, touch Jump button or gamepad). */
+  requestJump(): void {
+    if (this.mode !== 'solo' && this.mode !== 'multiplayer' && this.mode !== 'lobbyDiorama') {
+      return;
+    }
+    this.playerController.requestJump();
+  }
+
   setTorch(enabled: boolean): void {
     if ((this.mode !== 'solo' && this.mode !== 'multiplayer') || this.paused) return;
     if (this.torchEnabled === enabled) return;
@@ -864,6 +872,7 @@ export class GameEngine {
       quality,
       this.shadowDistance,
       this.activeRules.relicHunt,
+      { timeOfDay: effectiveTimeOfDay, weather: effectiveWeather },
     );
     this.mazeRenderer.onCastleGateOpening = () => this.audio.playGateUnlock();
     this.sceneManager.scene.add(this.mazeRenderer.group);
@@ -965,6 +974,7 @@ export class GameEngine {
     this.lobbyFrontLight.visible = true;
     this.audio.resetFootstepCadence();
     this.webrtc?.resetAllPeerProximity();
+    this.playerController.setCameraOverride(false);
     this.playerController.setLobbyMode(true);
     this.clearRemoteAvatars();
     this.clearGhostAvatar();
@@ -1532,11 +1542,12 @@ export class GameEngine {
 
     // Load PB Ghost trace in Solo if enabled. An imported friend challenge
     // ghost takes priority so you can race it even without your own PB.
-    this.pbGhostTrace =
-      opts.isSolo && rules.ghostEnabled
-        ? (loadChallengeGhostTrace(opts.maze.id, rules.relicHunt) ??
-          loadGhostTrace(opts.maze.id, rules.relicHunt))
-        : null;
+    this.pbGhostTrace = loadSpawnGhostTrace({
+      isSolo: opts.isSolo,
+      ghostEnabled: rules.ghostEnabled,
+      mazeId: opts.maze.id,
+      relicHunt: rules.relicHunt,
+    });
     if (this.pbGhostTrace && this.pbGhostTrace.samples.length > 0) {
       const ghost = new ExplorerAvatar('PB Ghost', 2, false, true);
       const first = this.pbGhostTrace.samples[0];
@@ -2235,6 +2246,10 @@ export class GameEngine {
     );
 
     const edge = (i: number) => pressed(i) && !this.padPrevButtons[i];
+    if ((this.mode === 'solo' || this.mode === 'multiplayer' || this.mode === 'lobbyDiorama') && !this.paused) {
+      // Jump: RB or L3 (works in maze runs and the free-roam lobby).
+      if (edge(5) || edge(10)) this.requestJump();
+    }
     const inRun = this.mode === 'solo' || this.mode === 'multiplayer';
     if (inRun && !this.paused) {
       if (edge(0)) this.activateNearestSwitch(); // A
@@ -2676,11 +2691,11 @@ export class GameEngine {
       }
 
       if (this.mode === 'lobbyDiorama' && this.activeMaze) {
-        const gateWorld = this.entranceGateWorld;
-        const cs = this.activeMaze.cellSize;
-
         const { moveForward, moveRight, isSprinting } = this.playerController.getMovementInput();
         const isMoving = Math.abs(moveForward) > 0.05 || Math.abs(moveRight) > 0.05;
+        // Local-only hop in the lobby; physics also advances while standing still.
+        this.playerController.updateLobbyJump(dt);
+        const lobbyAirOffset = this.playerController.getJumpOffset();
 
         if (isMoving) {
           const speed = isSprinting ? 6.4 : 4.2;
@@ -2697,16 +2712,15 @@ export class GameEngine {
           const dx = (fX * normF + rX * normR) * speed * dt;
           const dz = (fZ * normF + rZ * normR) * speed * dt;
 
-          const halfW = (this.activeMaze.width * cs) / 2;
-          const halfH = (this.activeMaze.height * cs) / 2;
-          const minX = -halfW + 0.6;
-          const maxX = halfW - 0.6;
-          const minZ = -halfH - cs * 2 + 0.65;
-          // LOCKED MAZE ENTRANCE: character cannot go inside maze without starting the game
-          const maxZ = gateWorld.z - cs * 0.52 - 0.35;
-
-          this.lobbyPlayerX = Math.max(minX, Math.min(maxX, this.lobbyPlayerX + dx));
-          this.lobbyPlayerZ = Math.max(minZ, Math.min(maxZ, this.lobbyPlayerZ + dz));
+          // Free roam across the large lobby plaza; only the maze gate stays locked.
+          const resolved = resolveLobbyCollision(
+            this.activeMaze,
+            this.lobbyPlayerX + dx,
+            this.lobbyPlayerZ + dz,
+            0.5,
+          );
+          this.lobbyPlayerX = resolved.x;
+          this.lobbyPlayerZ = resolved.z;
 
           const targetYaw = Math.atan2(dx, dz) + Math.PI;
           let yawDiff = targetYaw - this.lobbyPlayerYaw;
@@ -2720,7 +2734,7 @@ export class GameEngine {
             isSprinting,
             speed: isSprinting ? 6.4 : 4.2,
             maxSpeed: 7.1,
-            distanceMoved: (isSprinting ? 6.4 : 4.2) * dt,
+            distanceMoved: lobbyAirOffset > 0.03 ? 0 : (isSprinting ? 6.4 : 4.2) * dt,
             surface: 'courtyard_cobble',
           });
         } else {
@@ -2735,6 +2749,7 @@ export class GameEngine {
             isMoving,
             isSprinting,
             0,
+            lobbyAirOffset,
           );
         }
 
@@ -2830,13 +2845,15 @@ export class GameEngine {
             }
           }
 
-          // Spawn local explorer footprints
-          this.localFootprintAccum += move.movedDistance;
+          // Spawn local explorer footprints (not while hopping through the air)
+          if (!move.isAirborne) {
+            this.localFootprintAccum += move.movedDistance;
+          }
           this.trackExploredCell(
             this.playerController.position.x,
             this.playerController.position.z,
           );
-          if (this.localFootprintAccum >= 0.72) {
+          if (!move.isAirborne && this.localFootprintAccum >= 0.72) {
             this.localFootprintAccum = 0;
             this.spawnFootprint(
               this.playerController.position.x,
@@ -2852,11 +2869,11 @@ export class GameEngine {
           );
           this.audio.reportPlayerMovement({
             isPlaying: true,
-            isMoving: move.isMoving,
+            isMoving: move.isMoving && !move.isAirborne,
             isSprinting: move.isSprinting,
             speed: move.speed,
             maxSpeed: SPRINT_SPEED,
-            distanceMoved: move.movedDistance,
+            distanceMoved: move.isAirborne ? 0 : move.movedDistance,
             surface,
           });
 

@@ -450,7 +450,7 @@ export default function App() {
     return getMazeById(targetId) ?? DEFAULT_MAZE;
   }, [match?.mazeDefinition, match?.proceduralParams, match?.mazeId, proceduralMazeDef, selectedMazeId]);
 
-  // Current Daily & Weekly mazes are part of the map collection alongside the campaign worlds.
+  // Current Daily & Weekly mazes sit at the bottom of the map collection.
   const dailyChallengeParams = useMemo(() => getDailyMazeParams(), [collectionRefreshTick]);
   const weeklyChallengeParams = useMemo(() => getWeeklyMazeParams(), [collectionRefreshTick]);
   const dailyChallengeMaze = useMemo(
@@ -462,7 +462,7 @@ export default function App() {
     [weeklyChallengeParams],
   );
   const collectionMazes = useMemo(
-    () => [dailyChallengeMaze, weeklyChallengeMaze, ...MAZES],
+    () => [...MAZES, dailyChallengeMaze, weeklyChallengeMaze],
     [dailyChallengeMaze, weeklyChallengeMaze],
   );
 
@@ -2268,6 +2268,7 @@ export default function App() {
               onSendChat={(txt) => void handleSendChat(txt)}
               onSetVirtualJoystick={(x, y) => engineRef.current?.setVirtualJoystick(x, y)}
               onSetTouchSprint={(active) => engineRef.current?.setTouchSprint(active)}
+              onJump={() => engineRef.current?.requestJump()}
               onLobbyDragStateChange={(active) => engineRef.current?.setActionKeysSuppressed(active)}
               hudLayout={settings.hudLayout}
               touchControlsMode={settings.touchControls}
@@ -2397,6 +2398,7 @@ export default function App() {
               onVirtualJoystick={handleVirtualJoystick}
               onTouchLook={handleTouchLook}
               onTouchSprint={handleTouchSprint}
+              onJump={() => engineRef.current?.requestJump()}
               onToggleLanternMode={handleToggleLanternMode}
               onDeployMarker={handleDeployMarker}
               onEmote={handleEmote}

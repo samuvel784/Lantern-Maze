@@ -19,6 +19,11 @@ import {
 } from '../storage/CampaignStorage.ts';
 import { formatElapsedTime } from '../utils/format.ts';
 import { mazeOrderLabel } from '../utils/mazeLabel.ts';
+import {
+  MAP_COLLECTION_TABS,
+  getMapCollection,
+  type MapCollectionTab,
+} from '../utils/mapCollections.ts';
 
 interface MapSelectorDrawerProps {
   mazes: readonly MazeDefinition[];
@@ -95,23 +100,14 @@ export function MapSelectorDrawer({
   onOpenEndlessGenerator,
   onClose,
 }: MapSelectorDrawerProps) {
-  const [difficultyFilter, setDifficultyFilter] = useState<'All' | MazeDifficulty>('All');
+  const [collectionTab, setCollectionTab] = useState<MapCollectionTab>('All');
   const campaignStats = useMemo(() => getCampaignStats(campaign), [campaign]);
   const challengeCount = useMemo(() => mazes.filter((m) => m.isProcedural).length, [mazes]);
 
-  const filteredMazes = useMemo(() => {
-    if (difficultyFilter === 'All') return mazes;
-    return mazes.filter((m) => m.difficulty === difficultyFilter);
-  }, [mazes, difficultyFilter]);
-
-  const difficulties: ('All' | MazeDifficulty)[] = [
-    'All',
-    'Easy',
-    'Medium',
-    'Hard',
-    'Expert',
-    'Nightmare',
-  ];
+  const filteredMazes = useMemo(
+    () => getMapCollection(mazes, collectionTab),
+    [mazes, collectionTab],
+  );
 
   return (
     <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center bg-[#07090d]/90 p-2 sm:p-5">
@@ -154,7 +150,7 @@ export function MapSelectorDrawer({
           </div>
         </div>
 
-        {/* Progress bar + difficulty filter for the full collection */}
+        {/* Progress bar + collection tabs (difficulty, Daily, Weekly) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0e1016] px-3.5 py-2 sm:px-5">
           <div className="flex min-w-[150px] flex-1 items-center gap-2">
             <span className="text-[10px] sm:text-xs font-semibold text-[#f4c55b] whitespace-nowrap">
@@ -167,21 +163,22 @@ export function MapSelectorDrawer({
               />
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {difficulties.map((diff) => {
-              const active = difficultyFilter === diff;
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Map collections">
+            {MAP_COLLECTION_TABS.map((tab) => {
+              const active = collectionTab === tab;
               return (
                 <button
-                  key={diff}
+                  key={tab}
                   type="button"
-                  onClick={() => setDifficultyFilter(diff)}
+                  aria-pressed={active}
+                  onClick={() => setCollectionTab(tab)}
                   className={`rounded-md border px-2 py-1 text-[10px] sm:text-xs font-medium transition-colors ${
                     active
                       ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
                       : 'border-white/10 bg-[#14171f] text-[#c6c1b8] hover:border-white/25'
                   }`}
                 >
-                  {diff}
+                  {tab}
                 </button>
               );
             })}

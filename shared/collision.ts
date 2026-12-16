@@ -30,6 +30,106 @@ export function isInStartingCourtyard(maze: MazeDefinition, gx: number, gz: numb
   return gz >= -2 && gz <= -1 && gx >= Math.max(0, ex - 1) && gx <= Math.min(maze.width - 1, ex + 1);
 }
 
+/**
+ * Free-roam lobby plaza in front of the maze. The lobby is a separate,
+ * generous paved area; solo/multiplayer collisions and spawn rules keep using
+ * the original starting courtyard above so timing and validation never change.
+ */
+export interface LobbyPlazaBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  width: number;
+  depth: number;
+  centerX: number;
+  centerZ: number;
+  /** Maze-facing locked entrance line the player may not cross in the lobby. */
+  gateLockZ: number;
+}
+
+export const LOBBY_PLAZA_MIN_WIDTH = 28;
+export const LOBBY_PLAZA_MAX_WIDTH = 40;
+export const LOBBY_PLAZA_MIN_DEPTH = 16;
+export const LOBBY_PLAZA_MAX_DEPTH = 24;
+
+/** Deterministic plaza rectangle centred on the maze entrance gate. */
+export function getLobbyPlazaBounds(maze: MazeDefinition): LobbyPlazaBounds {
+  const cs = maze.cellSize;
+  const gate = gridToWorld(maze, maze.entranceGate, 0);
+  const gridW = maze.width * cs;
+  const width = Math.max(
+    LOBBY_PLAZA_MIN_WIDTH,
+    Math.min(LOBBY_PLAZA_MAX_WIDTH, gridW * 0.72),
+  );
+  const depth = Math.max(
+    LOBBY_PLAZA_MIN_DEPTH,
+    Math.min(LOBBY_PLAZA_MAX_DEPTH, gridW * 0.42),
+  );
+  // Same locked gate line the lobby diorama has always used.
+  const gateLockZ = gate.z - cs * 0.52 - 0.35;
+  const minZ = gateLockZ - depth;
+  const minX = gate.x - width / 2;
+  return {
+    minX,
+    maxX: minX + width,
+    minZ,
+    maxZ: gateLockZ,
+    width,
+    depth,
+    centerX: gate.x,
+    centerZ: (minZ + gateLockZ) / 2,
+    gateLockZ,
+  };
+}
+
+/** Clamps free-roam lobby movement to the plaza and keeps the maze gate locked. */
+export function resolveLobbyCollision(
+  maze: MazeDefinition,
+  targetX: number,
+  targetZ: number,
+  radius: number = PLAYER_RADIUS,
+): { x: number; z: number; collided: boolean } {
+  const plaza = getLobbyPlazaBounds(maze);
+  const minX = plaza.minX + radius;
+  const maxX = plaza.maxX - radius;
+  const minZ = plaza.minZ + radius;
+  const maxZ = plaza.maxZ;
+  let x = targetX;
+  let z = targetZ;
+  let collided = false;
+  if (x < minX) {
+    x = minX;
+    collided = true;
+  } else if (x > maxX) {
+    x = maxX;
+    collided = true;
+  }
+  if (z < minZ) {
+    z = minZ;
+    collided = true;
+  } else if (z > maxZ) {
+    z = maxZ;
+    collided = true;
+  }
+  return { x, z, collided };
+}
+
+export function isInsideLobbyPlaza(
+  maze: MazeDefinition,
+  x: number,
+  z: number,
+  padding = 0,
+): boolean {
+  const plaza = getLobbyPlazaBounds(maze);
+  return (
+    x >= plaza.minX - padding &&
+    x <= plaza.maxX + padding &&
+    z >= plaza.minZ - padding &&
+    z <= plaza.maxZ + padding
+  );
+}
+
 export function isInExitAlcove(maze: MazeDefinition, gx: number, gz: number): boolean {
   const ex = maze.exitGate?.x ?? maze.width - 2;
   return (

@@ -9,7 +9,7 @@ Current release: **v1.1.0** (December 15, 2026) · first release **v1.0.0** (Dec
 ```bash
 npm install        # .npmrc already sets legacy-peer-deps
 npm run dev        # http://localhost:3000 (local WebSocket dev server)
-npm test           # 45 automated tests
+npm test           # 50 automated tests
 npm run lint       # TypeScript check
 npm run build      # production build into dist/
 npm run perf       # headless render benchmark (start `npm run dev` first)
@@ -28,7 +28,7 @@ npm run deploy     # build + publish to Cloudflare (see DEPLOYMENT.md)
 - Phase B (done): auto fullscreen with Esc / double-Back exit, GPU-aware device tiers, cheaper Low tier, no MSAA on touch devices, faster adaptive resolution, isolated stopwatch (no 10x/sec app re-render), performance report button, short-screen layout fixes.
 - Phase 3 (done): Maze Royale mode (up to 7 players, finishing order, 60-second final countdown, no shrinking zone), Royale HUD banner and animated results, data/handbook accuracy fixes.
 
-- Recently added: optional post-finish **Spectator**, **gamepad** support, separate lobby/match/Royale/victory music, per-character footsteps, local **text-chat mute + report** flow, **progress backup/restore** in Settings, and direct `/privacy` and `/terms` pages for store listings. See `CHANGELOG.md`, `REVIEW_REPORT.md` and `PLAY_STORE_NOTES.md`.
+- Recently added: **Space / touch / gamepad jump** (local cosmetic hop with animation and sound in the lobby and maze; remote avatars stay grounded and walls, gates, relics and timers still apply), a **large free-roam lobby plaza** in front of the start gate with a low perimeter wall and lamp posts, deterministic animated **ambient scenery** around every maze (theme props, drifting lights and soft mist, reduced on Low graphics and slowed by Reduce Motion), and the looped lobby/victory music track **The Perimeter Breach** (`/audio/the-perimeter-breach.mp3`, controlled by Music Volume and mute; maze runs keep the generated score). Also optional post-finish **Spectator**, **gamepad** support, separate lobby/match/Royale/victory music, per-character footsteps, local **text-chat mute + report** flow, **progress backup/restore** in Settings, and direct `/privacy` and `/terms` pages for store listings. See `CHANGELOG.md`, `REVIEW_REPORT.md` and `PLAY_STORE_NOTES.md`.
 - Security hardening: CSP plus HSTS/COOP/CORP headers, per-IP connection and upgrade caps, tighter frame/rate limits, procedural-maze whitelist and budgets, WebRTC payload validation, invisible-character stripping for names/chat, a gzip bomb cap on ghost codes, and `/favicon.ico` + `/robots.txt` routes. See `SECURITY.md`. Cloudflare Web Analytics is embedded in `index.html`. Measured performance and the physical-device test checklist are in `PERFORMANCE.md`.
 
 After deploying, follow `SETUP_CHECKLIST.md` to place your real values.

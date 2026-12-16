@@ -103,6 +103,7 @@ interface GameHUDProps {
   onVirtualJoystick: (x: number, y: number) => void;
   onTouchLook: (dx: number, dy: number) => void;
   onTouchSprint: (active: boolean) => void;
+  onJump?: () => void;
   onToggleLanternMode: () => void;
   onDeployMarker: () => void;
   onEmote?: (kind: EmoteKind) => void;
@@ -179,6 +180,7 @@ export function GameHUD({
   onVirtualJoystick,
   onTouchLook,
   onTouchSprint,
+  onJump,
   onToggleLanternMode,
   onDeployMarker,
   onEmote,
@@ -1115,6 +1117,7 @@ export function GameHUD({
                     paused={paused}
                     onMove={onVirtualJoystick}
                     onSprintLockChange={onTouchSprint}
+                    onJump={onJump}
                   />
                 ) : null,
               },
@@ -1154,6 +1157,7 @@ export function GameHUD({
                 paused={paused}
                 onMove={onVirtualJoystick}
                 onSprintLockChange={onTouchSprint}
+                onJump={onJump}
               />
             </div>
           )}

@@ -26,7 +26,7 @@ To update the game later, run `npm run deploy` again.
 ## Local development
 ```bash
 npm run dev          # game + local multiplayer on http://localhost:3000
-npm test             # 45 tests including a live 4-player match, a 7-player Royale room, leave-game handling and abuse limits
+npm test             # full test suite including a live multiplayer match, Royale room, jump/lobby/ambient checks and abuse limits
 npm run lint         # type check app and Worker
 npm run cf:dev       # optional: run the real Cloudflare Worker locally on :8787
 npm run test:worker  # optional: end-to-end test against the local Worker
@@ -39,7 +39,9 @@ Cloudflare Pages/Workers serves `public/_headers` with `dist/`, which sets `X-Co
 `Referrer-Policy`, HSTS, COOP/CORP, `X-Frame-Options`, `Permissions-Policy` and a
 `Content-Security-Policy`. The CSP allows same-origin scripts plus the Cloudflare Web Analytics
 beacon, same-origin WebSocket connections, and self/data/blob images and media; styles allow inline
-because React positions HUD elements with style attributes. If you self-host with `server.ts --prod`,
+because React positions HUD elements with style attributes. The lobby/victory music track lives at
+`public/audio/the-perimeter-breach.mp3` and is served same-origin under the existing `media-src 'self' blob:`
+rule, so keep that file in `public/audio/` when rebuilding. If you self-host with `server.ts --prod`,
 the same headers are applied there. After a deploy, confirm with `npm run smoke:csp` (or `curl -I
 https://your-domain/` and look for `content-security-policy`). `/favicon.ico` and `/robots.txt` are
 answered directly by the Worker so browsers and crawlers never fall through to the SPA shell.

@@ -42,6 +42,14 @@ export interface SpatialAttenuation {
 /** Music mood for the current screen. */
 export type MusicScene = 'lobby' | 'match' | 'royale' | 'victory';
 
+/** Same-origin looped background track used only on the lobby and victory screens. */
+export const MUSIC_TRACK_URL = '/audio/the-perimeter-breach.mp3';
+
+/** Lobby and victory use the dedicated MP3; maze runs and Royale keep the generated score. */
+export function isMusicTrackScene(scene: MusicScene): boolean {
+  return scene === 'lobby' || scene === 'victory';
+}
+
 export interface MovementAudioState {
   isPlaying: boolean;
   isMoving: boolean;
@@ -166,6 +174,13 @@ export class AudioManager {
   private musicTimerId: number | null = null;
   private musicStepIdx = 0;
   private musicScene: MusicScene = 'lobby';
+  // Lobby / victory background track (same-origin MP3, routed through musicGain).
+  private trackEl: HTMLAudioElement | null = null;
+  private trackSource: MediaElementAudioSourceNode | null = null;
+  private trackGain: GainNode | null = null;
+  private trackUsesElementVolume = false;
+  private trackUnlocked = false;
+  private readonly musicTrackUrl = MUSIC_TRACK_URL;
   private localCharacterId: CharacterId = 'explorer';
   private lastHoverAtMs = 0;
 
@@ -479,6 +494,8 @@ export class AudioManager {
     if (this.ctx && this.stoneSurfaceBuffers.length === 0) {
       this.buildNoiseAndFootstepBuffers(this.ctx);
     }
+    // Kick off the lobby/victory track download during the loading screen.
+    this.ensureMusicTrack();
     return {
       supported: true,
       buffersPrepared: this.stoneSurfaceBuffers.length,
@@ -704,11 +721,87 @@ export class AudioManager {
       0.08,
     );
     this.sfxGain.gain.setTargetAtTime(this.sfxVol, now, 0.04);
+    if (this.trackUsesElementVolume && this.trackEl) {
+      const effectiveTrack = this.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.masterVol * this.musicVol * 0.68));
+      this.trackEl.volume = effectiveTrack;
+    }
+  }
+
+  /** True while the lobby/victory MP3 should be sounding (maze runs use the synth score). */
+  private shouldPlayMusicTrack(): boolean {
+    return isMusicTrackScene(this.musicScene);
+  }
+
+  /**
+   * Creates (once) the looped lobby/victory music element. Routing through a
+   * MediaElementSource lets the existing Music Volume slider and mute switch
+   * control it; falls back to element volume when Web Audio routing fails.
+   */
+  private ensureMusicTrack(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    let el = this.trackEl;
+    if (!el) {
+      el = new Audio(this.musicTrackUrl);
+      el.loop = true;
+      el.preload = 'auto';
+      this.trackEl = el;
+    }
+
+    if (!this.trackSource && this.ctx && this.musicGain) {
+      try {
+        const source = this.ctx.createMediaElementSource(el);
+        const gain = this.ctx.createGain();
+        // Compensate for the synth music bus attenuation so the track sits at a
+        // comfortable level under the Music Volume slider.
+        gain.gain.value = 1.5;
+        source.connect(gain);
+        gain.connect(this.musicGain);
+        this.trackSource = source;
+        this.trackGain = gain;
+        this.trackUsesElementVolume = false;
+      } catch {
+        this.trackUsesElementVolume = true;
+      }
+    }
+    if (this.trackUsesElementVolume) {
+      el.volume = this.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.masterVol * this.musicVol * 0.68));
+    }
+    return el;
+  }
+
+  private syncMusicTrack(): void {
+    if (typeof window === 'undefined') return;
+    const shouldPlay = this.trackUnlocked && this.shouldPlayMusicTrack();
+    if (!shouldPlay) {
+      if (this.trackEl && !this.trackEl.paused) {
+        this.trackEl.pause();
+      }
+      return;
+    }
+    const el = this.ensureMusicTrack();
+    if (!el) return;
+    if (el.paused) {
+      const playResult = el.play() as unknown as Promise<void> | undefined;
+      if (playResult && typeof playResult.catch === 'function') {
+        playResult.catch(() => {
+          // Autoplay was blocked; the next user gesture calls unlock again.
+        });
+      }
+    }
   }
 
   unlockAndStartAmbient(): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.ambientGain || !this.crackleGain || this.ambientStarted) return;
+    if (!ctx || !this.ambientGain || !this.crackleGain) return;
+    // Every user gesture retries the lobby/victory track (autoplay may have been
+    // blocked on an earlier attempt) before the one-time ambient bed starts.
+    this.trackUnlocked = true;
+    this.syncMusicTrack();
+    if (this.ambientStarted) return;
 
     if (!this.brownNoiseBuffer || !this.rainNoiseBuffer) {
       this.buildNoiseAndFootstepBuffers(ctx);
@@ -822,11 +915,28 @@ export class AudioManager {
     }, 2800);
   }
 
-  /** Switches the generated score between lobby, in-match, Royale and victory moods. */
+  /** Switches the score between lobby/victory (MP3 track) and maze runs (generated pads). */
   setMusicScene(scene: MusicScene): void {
     if (this.musicScene === scene) return;
+    const previous = this.musicScene;
     this.musicScene = scene;
     this.musicStepIdx = 0;
+    if (scene === 'victory' && previous !== 'victory' && this.trackEl) {
+      try {
+        this.trackEl.currentTime = 0;
+      } catch {
+        // Element may not have loaded metadata yet; it will play from the start.
+      }
+    }
+    if (!isMusicTrackScene(this.musicScene) && this.trackEl) {
+      this.trackEl.pause();
+      try {
+        this.trackEl.currentTime = 0;
+      } catch {
+        // Ignore reset failures on not-yet-loaded audio.
+      }
+    }
+    this.syncMusicTrack();
   }
 
   getMusicScene(): MusicScene {
@@ -840,6 +950,9 @@ export class AudioManager {
 
   private scheduleNextMusicNote(): void {
     if (!this.ctx || !this.musicFilter || !this.ambientStarted) return;
+    // Lobby and victory screens play the dedicated MP3 track; the generated
+    // pad score is reserved for in-maze runs and Royale races.
+    if (!isMusicTrackScene(this.musicScene)) return;
     if (this.ctx.state !== 'running' || this.muted || this.masterVol <= 0.001 || this.musicVol <= 0.001) {
       return;
     }
@@ -1370,6 +1483,83 @@ export class AudioManager {
       echoFilter.connect(echoGain);
       echoGain.connect(outputTarget);
       echoSrc.start(echoTime);
+    }
+  }
+
+  /** Soft boot scuff on jump takeoff. */
+  playJump(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    // Cloth/sole scuff: short filtered noise, very restrained.
+    if (this.stoneSurfaceBuffers.length > 0) {
+      const scuff = ctx.createBufferSource();
+      scuff.buffer = this.stoneSurfaceBuffers[0];
+      scuff.playbackRate.value = 1.55;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1100;
+      bp.Q.value = 0.8;
+      const scuffGain = ctx.createGain();
+      scuffGain.gain.setValueAtTime(0.001, now);
+      scuffGain.gain.linearRampToValueAtTime(0.05, now + 0.012);
+      scuffGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      scuff.connect(bp);
+      bp.connect(scuffGain);
+      scuffGain.connect(this.sfxGain);
+      scuff.start(now);
+    }
+
+    const body = ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(150, now);
+    body.frequency.exponentialRampToValueAtTime(220, now + 0.09);
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.035, now + 0.015);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    body.connect(bodyGain);
+    bodyGain.connect(this.sfxGain);
+    body.start(now);
+    body.stop(now + 0.12);
+  }
+
+  /** Muted boot landing thump; impactSpeed is the downward speed at touch-down. */
+  playLand(impactSpeed = 6): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const impact = Math.max(0, Math.min(1, impactSpeed / 8));
+    const now = ctx.currentTime;
+
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(88, now);
+    thump.frequency.exponentialRampToValueAtTime(46, now + 0.09);
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.05 + impact * 0.07, now + 0.008);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    thump.connect(thumpGain);
+    thumpGain.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + 0.14);
+
+    if (this.stoneSurfaceBuffers.length > 0) {
+      const tap = ctx.createBufferSource();
+      tap.buffer = this.stoneSurfaceBuffers[1 % this.stoneSurfaceBuffers.length];
+      tap.playbackRate.value = 0.85;
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 720;
+      const tapGain = ctx.createGain();
+      tapGain.gain.setValueAtTime(0.001, now);
+      tapGain.gain.linearRampToValueAtTime(0.035 + impact * 0.035, now + 0.006);
+      tapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+      tap.connect(lowpass);
+      lowpass.connect(tapGain);
+      tapGain.connect(this.sfxGain);
+      tap.start(now);
     }
   }
 
@@ -1998,6 +2188,17 @@ export class AudioManager {
       this.rainSource?.stop();
       this.flameSource?.stop();
       this.flameLfoOsc?.stop();
+      try {
+        this.trackEl?.pause();
+        this.trackSource?.disconnect();
+        this.trackGain?.disconnect();
+      } catch {
+        // Ignore music track teardown errors
+      }
+      this.trackEl = null;
+      this.trackSource = null;
+      this.trackGain = null;
+      this.trackUnlocked = false;
       if (this.ctx && this.ctx.state !== 'closed') {
         void this.ctx.close();
       }

@@ -7,6 +7,12 @@ import {
   distanceToExit,
   resolveMazeCollision,
 } from '../../shared/collision.ts';
+import {
+  createJumpState,
+  queueJump,
+  resetJumpState,
+  stepJump,
+} from '../../shared/jumpPhysics.ts';
 import type { MazeDefinition } from '../../shared/types.ts';
 import type { AudioManager } from '../audio/AudioManager.ts';
 import type { SprintMode } from '../storage/SettingsStorage.ts';
@@ -33,6 +39,8 @@ export class PlayerController {
   public pointerLockError = false;
   public isMoving = false;
   public isSprinting = false;
+
+  private readonly jump = createJumpState();
 
   private readonly velocity = new THREE.Vector2(0, 0);
   private readonly input: PlayerInputState = {
@@ -186,6 +194,39 @@ export class PlayerController {
     }
   }
 
+  /** Queues a jump (Space / touch button / gamepad). Grounded-only, cosmetic vertical motion. */
+  requestJump(): void {
+    if (!this.enabled || this.paused || this.movementFrozen || this.cameraOverride) return;
+    queueJump(this.jump);
+  }
+
+  /** Current cosmetic jump height above the ground in metres. */
+  getJumpOffset(): number {
+    return this.jump.offset;
+  }
+
+  isAirborne(): boolean {
+    return !this.jump.grounded;
+  }
+
+  private stepJumpPhysics(dt: number, allowJump: boolean): void {
+    const event = stepJump(this.jump, dt, allowJump);
+    if (event.jumped) {
+      this.audio.playJump();
+    } else if (event.landed) {
+      this.audio.playLand(event.impactSpeed);
+    }
+  }
+
+  /**
+   * Advances jump physics without touching the camera: used by the third-person
+   * lobby, where the engine drives the avatar and orbit camera itself.
+   */
+  updateLobbyJump(dt: number): void {
+    if (this.cameraOverride) return;
+    this.stepJumpPhysics(dt, !this.paused);
+  }
+
   setPose(x: number, z: number, yaw = 0, pitch = 0): void {
     this.position.set(x, PLAYER_EYE_HEIGHT, z);
     this.yaw = yaw;
@@ -194,6 +235,7 @@ export class PlayerController {
     this.targetPitch = pitch;
     this.velocity.set(0, 0);
     this.bobCurrent = 0;
+    resetJumpState(this.jump);
     this.camera.position.copy(this.position);
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
@@ -226,7 +268,10 @@ export class PlayerController {
   /** While a spectator camera is active the local player must not move. */
   setCameraOverride(active: boolean): void {
     this.cameraOverride = active;
-    if (active) this.clearKeys();
+    if (active) {
+      this.clearKeys();
+      resetJumpState(this.jump);
+    }
   }
 
   /** Freezes walking (but not looking) during the starting-gate intro. */
@@ -312,6 +357,19 @@ export class PlayerController {
     }
   }
 
+  private isInteractiveTarget(target: HTMLElement | null): boolean {
+    if (!target) return false;
+    if (
+      target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable
+    ) {
+      return true;
+    }
+    return target.closest('button, a, [role="button"], summary') !== null;
+  }
+
   private readonly handleKeyDown = (e: KeyboardEvent) => {
     if (!this.enabled || this.paused) return;
     // Do not hijack typing inside chat or input fields
@@ -324,6 +382,8 @@ export class PlayerController {
     ) {
       return;
     }
+    // Space should still activate focused UI buttons instead of jumping.
+    if (e.code === 'Space' && this.isInteractiveTarget(target)) return;
 
     switch (e.code) {
       case 'KeyW':
@@ -353,6 +413,11 @@ export class PlayerController {
         break;
       case 'KeyD':
         this.input.right = true;
+        break;
+      case 'Space':
+        e.preventDefault();
+        this.audio.unlockAndStartAmbient();
+        if (!e.repeat) this.requestJump();
         break;
       case 'KeyR':
         // R always toggles running, whatever the sprint setting is.
@@ -384,6 +449,8 @@ export class PlayerController {
 
   private readonly handleKeyUp = (e: KeyboardEvent) => {
     switch (e.code) {
+      case 'Space':
+        break;
       case 'KeyW':
         this.input.forward = false;
         break;
@@ -498,10 +565,21 @@ export class PlayerController {
     speed: number;
     isMoving: boolean;
     isSprinting: boolean;
+    isAirborne: boolean;
   } {
     if (this.cameraOverride) {
-      return { exitDistance: 0, movedDistance: 0, speed: 0, isMoving: false, isSprinting: false };
+      return {
+        exitDistance: 0,
+        movedDistance: 0,
+        speed: 0,
+        isMoving: false,
+        isSprinting: false,
+        isAirborne: false,
+      };
     }
+
+    this.stepJumpPhysics(dt, !this.movementFrozen);
+    const airborne = !this.jump.grounded;
 
     // Gamepad right stick look (analog, frame-rate independent)
     if (this.padLookX !== 0) this.targetYaw -= this.padLookX * 2.8 * dt;
@@ -604,9 +682,9 @@ export class PlayerController {
     const actualDist = Math.hypot(resolved.x - this.position.x, resolved.z - this.position.z);
     this.position.set(resolved.x, PLAYER_EYE_HEIGHT, resolved.z);
 
-    // Smooth camera head-bob while moving
+    // Smooth camera head-bob while walking on the ground (suspended mid-jump)
     let bobTarget = 0;
-    if (actualDist > 0.002 && this.isMoving) {
+    if (actualDist > 0.002 && this.isMoving && !airborne) {
       if (this.headBobEnabled) {
         this.headBobPhase += dt * (this.isSprinting ? 12 : 8.5);
         bobTarget = Math.sin(this.headBobPhase) * 0.032;
@@ -618,7 +696,11 @@ export class PlayerController {
     }
 
     this.bobCurrent = THREE.MathUtils.lerp(this.bobCurrent, bobTarget, 1 - Math.exp(-16 * dt));
-    this.camera.position.set(this.position.x, PLAYER_EYE_HEIGHT + this.bobCurrent, this.position.z);
+    this.camera.position.set(
+      this.position.x,
+      PLAYER_EYE_HEIGHT + this.bobCurrent + this.jump.offset,
+      this.position.z,
+    );
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
 
     const exitDistance = distanceToExit(maze, this.position.x, this.position.z);
@@ -629,6 +711,7 @@ export class PlayerController {
       speed,
       isMoving: this.isMoving,
       isSprinting: this.isSprinting,
+      isAirborne: airborne,
     };
   }
 

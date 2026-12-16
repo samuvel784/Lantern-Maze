@@ -470,6 +470,30 @@ export function buildClosedGateCoordSet(
   return closed;
 }
 
+/**
+ * Relics that may be built into the 3D scene for this run. When Relic Hunt is
+ * off, no relic objects (pedestals, cores or rings) may be created at all.
+ */
+export function getRelicsForRendering(
+  maze: MazeDefinition,
+  relicHuntEnabled: boolean,
+): readonly RelicDefinition[] {
+  return relicHuntEnabled && maze.relics ? maze.relics : [];
+}
+
+/**
+ * Gates that may be built into the 3D scene for this run. The relic-sealed exit
+ * gate is part of Relic Hunt and is never spawned when the rule is off.
+ */
+export function getGatesForRendering(
+  maze: MazeDefinition,
+  relicHuntEnabled: boolean,
+): MazeGateDefinition[] {
+  return (maze.gates ?? []).filter(
+    (gate) => gate.kind !== 'relic_exit' || relicHuntEnabled,
+  );
+}
+
 export function evaluateMedal(elapsedMs: number, parTimes?: ParTimesMs): MedalTier {
   if (!parTimes || elapsedMs <= 0) return 'none';
   if (elapsedMs <= parTimes.gold) return 'gold';

@@ -8,11 +8,14 @@ import {
   PLAYER_EYE_HEIGHT,
   PLAYER_RADIUS,
   countWallObstructions,
+  getLobbyPlazaBounds,
   gridToWorld,
   isAtExit,
   isInExitAlcove,
   isInStartingCourtyard,
+  isInsideLobbyPlaza,
   isWallTile,
+  resolveLobbyCollision,
   resolveMazeCollision,
 } from '../shared/collision.ts';
 import { MAZES, getMazeById } from '../shared/mazeData/index.ts';
@@ -23,7 +26,9 @@ import {
   buildClosedGateCoordSet,
   createInitialWorldState,
   evaluateMedal,
+  getGatesForRendering,
   getMazeFixedTimeOfDay,
+  getRelicsForRendering,
   resolveAtmosphere,
 } from '../shared/mazeMechanics.ts';
 import {
@@ -75,9 +80,20 @@ import {
 } from '../server/validation/inputValidation.ts';
 import {
   AudioManager,
+  MUSIC_TRACK_URL,
+  isMusicTrackScene,
   type SpatialSoundOptions,
   type SurfaceType,
 } from '../src/audio/AudioManager.ts';
+import {
+  JUMP_HEIGHT,
+  JUMP_VELOCITY,
+  createJumpState,
+  queueJump,
+  resetJumpState,
+  stepJump,
+} from '../shared/jumpPhysics.ts';
+import { generateAmbientSceneryLayout } from '../src/rendering/AmbientScenery.ts';
 import {
   STUN_ONLY_ICE_SERVERS,
   WebRTCManager,
@@ -104,8 +120,10 @@ import {
   decodeGhostChallenge,
   encodeGhostChallenge,
   loadGhostTrace,
+  loadSpawnGhostTrace,
   resetGhostTraces,
   sampleGhostAtTime,
+  saveChallengeGhostTrace,
   saveGhostTraceIfPersonalBest,
 } from '../src/storage/GhostStorage.ts';
 import {
@@ -117,6 +135,11 @@ import {
 } from '../src/storage/ChallengeStorage.ts';
 import { computeUnlocks } from '../src/storage/UnlockStorage.ts';
 import { buildInviteUrl, normalizeRoomCode } from '../src/utils/invite.ts';
+import {
+  MAP_COLLECTION_TABS,
+  getMapCollection,
+  type MapCollectionTab,
+} from '../src/utils/mapCollections.ts';
 import {
   AUDIO_DEFAULT_VALUES,
   DEFAULT_HUD_LAYOUT,
@@ -2714,6 +2737,368 @@ async function run(): Promise<void> {
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     const code = `LMG1.GZ${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
     assert.equal(await decodeGhostChallenge(code), null);
+  });
+
+  await test('Every maze has relics and a sealed exit only while Relic Hunt is enabled', () => {
+    const daily = generateProceduralMaze(getDailyMazeParams(new Date('2026-12-16T12:00:00Z')));
+    const weekly = generateProceduralMaze(getWeeklyMazeParams(new Date('2026-12-16T12:00:00Z')));
+
+    for (const maze of [...MAZES, daily, weekly]) {
+      assert.ok((maze.relics?.length ?? 0) > 0, `${maze.id} has relics`);
+      assert.ok(
+        (maze.gates ?? []).some((gate) => gate.kind === 'relic_exit'),
+        `${maze.id} has a relic exit seal`,
+      );
+
+      // Rendering inputs: enabled builds relic visuals + seal, disabled builds neither.
+      assert.equal(
+        getRelicsForRendering(maze, true).length,
+        maze.relics!.length,
+        `${maze.id} renders all relics when enabled`,
+      );
+      assert.equal(getRelicsForRendering(maze, false).length, 0, `${maze.id} renders no relics when disabled`);
+      assert.ok(
+        getGatesForRendering(maze, true).some((gate) => gate.kind === 'relic_exit'),
+        `${maze.id} builds the relic seal when enabled`,
+      );
+      assert.ok(
+        getGatesForRendering(maze, false).every((gate) => gate.kind !== 'relic_exit'),
+        `${maze.id} builds no relic seal when disabled`,
+      );
+
+      const enabledState = createInitialWorldState(maze, { ...DEFAULT_MAZE_RULES, relicHunt: true });
+      const disabledState = createInitialWorldState(maze, { ...DEFAULT_MAZE_RULES, relicHunt: false });
+      assert.equal(enabledState.exitUnlocked, false, `${maze.id} starts sealed when enabled`);
+      assert.equal(disabledState.exitUnlocked, true, `${maze.id} starts unlocked when disabled`);
+
+      const exitGateKey = `${maze.exitGate.x},${maze.exitGate.z}`;
+      assert.equal(
+        buildClosedGateCoordSet(maze, enabledState, true).has(exitGateKey),
+        true,
+        `${maze.id} blocks the exit while relics remain`,
+      );
+      assert.equal(
+        buildClosedGateCoordSet(maze, disabledState, false).has(exitGateKey),
+        false,
+        `${maze.id} leaves the exit open when disabled`,
+      );
+    }
+  });
+
+  await test('Ghost traces load for solo runs only when Ghost is enabled and match the relic mode', () => {
+    const storage = createMemoryStorage();
+    const samples = [
+      { t: 0, x: 0, z: -10, yaw: Math.PI },
+      { t: 1000, x: 0, z: 0, yaw: Math.PI },
+    ];
+    saveGhostTraceIfPersonalBest('maze_001', true, 40_000, 'gold', samples, undefined, storage);
+    saveGhostTraceIfPersonalBest('maze_001', false, 30_000, 'gold', samples, undefined, storage);
+
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: true, ghostEnabled: false, mazeId: 'maze_001', relicHunt: true, storage }),
+      null,
+      'disabled Ghost never loads even with a stored PB',
+    );
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: false, ghostEnabled: true, mazeId: 'maze_001', relicHunt: true, storage }),
+      null,
+      'multiplayer never loads a solo ghost',
+    );
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: true, ghostEnabled: true, mazeId: 'maze_001', relicHunt: true, storage })?.bestTimeMs,
+      40_000,
+    );
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: true, ghostEnabled: true, mazeId: 'maze_001', relicHunt: false, storage })?.bestTimeMs,
+      30_000,
+      'sprint mode uses its own ghost key, not the relic-run ghost',
+    );
+
+    const importedTrace = {
+      key: buildGhostKey('maze_001', true),
+      mazeId: 'maze_001',
+      bestTimeMs: 25_000,
+      medal: 'gold' as const,
+      updatedAt: Date.now(),
+      samples,
+    };
+    saveChallengeGhostTrace(importedTrace, storage);
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: true, ghostEnabled: true, mazeId: 'maze_001', relicHunt: true, storage })?.bestTimeMs,
+      25_000,
+      'imported friend ghost takes priority when enabled',
+    );
+    assert.equal(
+      loadSpawnGhostTrace({ isSolo: true, ghostEnabled: false, mazeId: 'maze_001', relicHunt: true, storage }),
+      null,
+      'disabled Ghost ignores imported ghosts too',
+    );
+  });
+
+  await test('Map collection tabs isolate Daily/Weekly and keep them at the bottom of normal collections', () => {
+    const daily = generateProceduralMaze(getDailyMazeParams(new Date('2026-12-16T12:00:00Z')));
+    const weekly = generateProceduralMaze(getWeeklyMazeParams(new Date('2026-12-16T12:00:00Z')));
+    const collection = [...MAZES, daily, weekly];
+
+    assert.deepEqual(MAP_COLLECTION_TABS.slice(-2), ['Daily', 'Weekly']);
+    const all = getMapCollection(collection, 'All');
+    assert.deepEqual(
+      all.map((maze) => maze.id),
+      [...MAZES.map((maze) => maze.id), daily.id, weekly.id],
+      'campaign worlds stay first and Daily/Weekly sit at the bottom',
+    );
+    assert.deepEqual(getMapCollection(collection, 'Daily').map((maze) => maze.id), [daily.id]);
+    assert.deepEqual(getMapCollection(collection, 'Weekly').map((maze) => maze.id), [weekly.id]);
+
+    for (const tab of ['Easy', 'Medium', 'Hard', 'Expert', 'Nightmare'] as MapCollectionTab[]) {
+      const viewed = getMapCollection(collection, tab);
+      const expectedCampaign = MAZES.filter((maze) => maze.difficulty === tab).map((maze) => maze.id);
+      assert.deepEqual(
+        viewed.slice(0, expectedCampaign.length).map((maze) => maze.id),
+        expectedCampaign,
+        `${tab} keeps its campaign maps in order`,
+      );
+      assert.ok(viewed.every((maze) => maze.difficulty === tab), `${tab} only shows matching difficulty`);
+      for (const maze of viewed) {
+        if (maze.id === daily.id || maze.id === weekly.id) {
+          assert.ok(viewed.indexOf(maze) >= expectedCampaign.length, `${maze.id} is below campaign maps in ${tab}`);
+        }
+      }
+    }
+
+    // A future map appended to the catalog stays after the existing campaign maps.
+    const future = {
+      ...structuredClone(MAZES[0]),
+      id: 'proc_future_test',
+      order: 31,
+      isProcedural: true,
+      story: undefined,
+    };
+    const withFuture = getMapCollection([...collection, future], 'All');
+    assert.ok(
+      withFuture.findIndex((maze) => maze.id === future.id) > withFuture.findIndex((maze) => maze.id === MAZES[29].id),
+      'new maps append below the existing collection',
+    );
+  });
+
+  await test('Jump physics is cosmetic, grounded-only, buffered and frame-rate independent', () => {
+    const state = createJumpState();
+    assert.equal(state.grounded, true);
+    assert.equal(state.offset, 0);
+
+    queueJump(state);
+    const takeoff = stepJump(state, 1 / 120);
+    assert.equal(takeoff.jumped, true, 'a queued press leaves the ground once');
+    assert.equal(takeoff.landed, false);
+    assert.equal(state.grounded, false);
+    assert.ok(state.offset > 0);
+
+    let apex = 0;
+    let landing: { landed: boolean; impactSpeed: number } | null = null;
+    for (let i = 0; i < 2000 && !state.grounded; i++) {
+      const step = stepJump(state, 1 / 120);
+      apex = Math.max(apex, state.offset);
+      if (step.landed) landing = step;
+    }
+    assert.equal(state.grounded, true, 'jump always lands');
+    assert.equal(state.offset, 0);
+    assert.ok(landing?.landed, 'landing event is reported once');
+    assert.ok(
+      Math.abs(apex - JUMP_HEIGHT) < 0.03,
+      `apex ${apex.toFixed(3)} stays near JUMP_HEIGHT ${JUMP_HEIGHT.toFixed(3)}`,
+    );
+    assert.ok(
+      (landing?.impactSpeed ?? 0) > JUMP_VELOCITY * 0.85,
+      'landing reports a realistic downward impact speed',
+    );
+
+    // Frame-rate independence: a 30 Hz step reaches essentially the same apex.
+    const coarse = createJumpState();
+    queueJump(coarse);
+    let coarseApex = 0;
+    for (let i = 0; i < 600; i++) {
+      stepJump(coarse, 1 / 30);
+      coarseApex = Math.max(coarseApex, coarse.offset);
+      if (coarse.grounded) break;
+    }
+    assert.ok(Math.abs(coarseApex - apex) < 0.04, 'apex is stable across frame rates');
+
+    // No double jump: pressing again mid-air cannot reset upward velocity.
+    const mid = createJumpState();
+    queueJump(mid);
+    stepJump(mid, 1 / 60);
+    const velocityBefore = mid.velocity;
+    queueJump(mid);
+    const midStep = stepJump(mid, 1 / 60);
+    assert.equal(midStep.jumped, false, 'airborne presses cannot jump again');
+    assert.ok(mid.velocity < velocityBefore, 'gravity keeps acting instead of restarting a jump');
+
+    // Pressing just before touchdown is remembered briefly and fires on landing.
+    const buffered = createJumpState();
+    queueJump(buffered);
+    stepJump(buffered, 1 / 240);
+    let queuedLate = false;
+    for (let i = 0; i < 2000 && !buffered.grounded; i++) {
+      if (!queuedLate && buffered.offset < 0.2 && buffered.velocity < 0) {
+        queueJump(buffered);
+        queuedLate = true;
+      }
+      stepJump(buffered, 1 / 240);
+    }
+    assert.equal(buffered.grounded, true);
+    assert.equal(stepJump(buffered, 1 / 240).jumped, true, 'late press buffers into a landing jump');
+
+    // Frozen movement blocks jumps and discards stale queued input.
+    const blocked = createJumpState();
+    queueJump(blocked);
+    assert.equal(stepJump(blocked, 1 / 60, false).jumped, false);
+    assert.equal(blocked.buffered, 0);
+    assert.equal(stepJump(blocked, 1 / 60, true).jumped, false);
+    assert.equal(blocked.grounded, true);
+
+    resetJumpState(buffered);
+    assert.equal(buffered.offset, 0);
+    assert.equal(buffered.velocity, 0);
+    assert.equal(buffered.grounded, true);
+    assert.equal(buffered.buffered, 0);
+  });
+
+  await test('Lobby plaza gives wide free-roam bounds, locks the gate line and leaves maze collision untouched', () => {
+    for (const maze of MAZES) {
+      const cs = maze.cellSize;
+      const gate = gridToWorld(maze, maze.entranceGate, 0);
+      const plaza = getLobbyPlazaBounds(maze);
+      const halfH = (maze.height * cs) / 2;
+
+      assert.ok(plaza.width >= 28 && plaza.width <= 40, `${maze.id} plaza width`);
+      assert.ok(plaza.depth >= 16 && plaza.depth <= 24, `${maze.id} plaza depth`);
+      assert.ok(Math.abs(plaza.centerX - gate.x) < 1e-9, `${maze.id} plaza centred on gate`);
+      assert.ok(
+        Math.abs(plaza.gateLockZ - (gate.z - cs * 0.52 - 0.35)) < 1e-9,
+        `${maze.id} keeps the original locked gate line`,
+      );
+      assert.equal(plaza.maxZ, plaza.gateLockZ);
+      assert.ok(plaza.width > cs * 3 && plaza.depth > cs * 2, 'plaza is larger than the old 3x2 courtyard');
+      assert.ok(plaza.minZ < -halfH - cs * 2, 'plaza reaches further in front of the maze');
+
+      const lobbyStartX = gate.x;
+      const lobbyStartZ = gate.z - cs * 1.5;
+      assert.equal(isInsideLobbyPlaza(maze, lobbyStartX, lobbyStartZ), true, `${maze.id} lobby start inside plaza`);
+      assert.deepEqual(getLobbyPlazaBounds(maze), plaza, 'bounds are deterministic');
+
+      const inside = resolveLobbyCollision(maze, lobbyStartX, lobbyStartZ, 0.5);
+      assert.equal(inside.collided, false);
+      assert.ok(Math.abs(inside.x - lobbyStartX) < 1e-9 && Math.abs(inside.z - lobbyStartZ) < 1e-9);
+
+      const low = resolveLobbyCollision(maze, plaza.minX - 50, plaza.minZ - 50, 0.5);
+      assert.equal(low.collided, true);
+      assert.ok(Math.abs(low.x - (plaza.minX + 0.5)) < 1e-9);
+      assert.ok(Math.abs(low.z - (plaza.minZ + 0.5)) < 1e-9);
+
+      const high = resolveLobbyCollision(maze, plaza.maxX + 50, plaza.maxZ + 50, 0.5);
+      assert.equal(high.collided, true);
+      assert.ok(Math.abs(high.x - (plaza.maxX - 0.5)) < 1e-9);
+      assert.ok(high.z <= plaza.gateLockZ, 'lobby movement can never cross the maze gate line');
+      assert.equal(high.z, plaza.gateLockZ);
+
+      // The gameplay collision resolver keeps its original hard safety bounds.
+      const oldBound = resolveMazeCollision(maze, gate.x, -9999, PLAYER_RADIUS);
+      assert.equal(oldBound.collided, true);
+      assert.ok(Math.abs(oldBound.z - (-halfH - cs * 2 + PLAYER_RADIUS)) < 1e-9);
+    }
+  });
+
+  await test('Ambient scenery is deterministic, sits outside walkable areas and ignores hidden maze data', () => {
+    const base = MAZES[0];
+    const atmosphere = { timeOfDay: 'night' as const, weather: 'heavy_fog' as const };
+    const high = generateAmbientSceneryLayout(base, 'high', atmosphere);
+    const medium = generateAmbientSceneryLayout(base, 'medium', atmosphere);
+    const low = generateAmbientSceneryLayout(base, 'low', atmosphere);
+    assert.ok(high.props.length > medium.props.length && medium.props.length > low.props.length);
+    assert.ok(high.motes.length > medium.motes.length && medium.motes.length > low.motes.length);
+    assert.ok(high.mist.length > 0 && medium.mist.length > 0);
+    assert.equal(low.mist.length, 0, 'low graphics skips the mist layer');
+    assert.deepEqual(high, generateAmbientSceneryLayout(base, 'high', atmosphere), 'seeded layout is stable');
+
+    for (const maze of MAZES) {
+      const cs = maze.cellSize;
+      const halfW = (maze.width * cs) / 2;
+      const halfH = (maze.height * cs) / 2;
+      const layout = generateAmbientSceneryLayout(maze, 'medium', {
+        timeOfDay: 'sunset',
+        weather: 'clear',
+      });
+      assert.ok(layout.props.length > 0, `${maze.id} has scenery props`);
+      assert.ok(layout.motes.length > 0, `${maze.id} has ambient motes`);
+      for (const point of [...layout.props, ...layout.motes, ...layout.mist]) {
+        assert.equal(
+          isInsideLobbyPlaza(maze, point.x, point.z),
+          false,
+          `${maze.id} scenery stays out of the lobby plaza`,
+        );
+        assert.ok(
+          Math.abs(point.x) > halfW + cs * 0.5 || Math.abs(point.z) > halfH + cs * 0.5,
+          `${maze.id} scenery stays outside the maze walls`,
+        );
+      }
+
+      // Changing hidden layout, exits, relics, plates and gates must not move scenery.
+      const clone = structuredClone(maze);
+      clone.layout = [...clone.layout].reverse();
+      clone.exit = { x: 0, z: 0 };
+      clone.exitGate = { x: 1, z: 0 };
+      clone.relics = [];
+      clone.plates = [];
+      clone.gates = [];
+      assert.deepEqual(
+        generateAmbientSceneryLayout(clone, 'medium', { timeOfDay: 'sunset', weather: 'clear' }),
+        layout,
+        `${maze.id} scenery placement never reads hidden maze data`,
+      );
+    }
+
+    const ice = structuredClone(base);
+    ice.materialTheme = 'ice';
+    assert.equal(generateAmbientSceneryLayout(ice, 'low').style, 'crystal');
+    const wood = structuredClone(base);
+    wood.materialTheme = 'wood';
+    assert.equal(generateAmbientSceneryLayout(wood, 'low').style, 'foliage');
+    const steel = structuredClone(base);
+    steel.materialTheme = 'steel';
+    assert.equal(generateAmbientSceneryLayout(steel, 'low').style, 'banner');
+  });
+
+  await test('Lobby and victory use the bundled MP3 track while maze runs keep the generated score', () => {
+    assert.equal(MUSIC_TRACK_URL, '/audio/the-perimeter-breach.mp3');
+    assert.equal(isMusicTrackScene('lobby'), true);
+    assert.equal(isMusicTrackScene('victory'), true);
+    assert.equal(isMusicTrackScene('match'), false);
+    assert.equal(isMusicTrackScene('royale'), false);
+
+    const audio = new AudioManager();
+    assert.equal(audio.getMusicScene(), 'lobby');
+    audio.setMusicScene('match');
+    assert.equal(audio.getMusicScene(), 'match');
+    audio.setMusicScene('royale');
+    assert.equal(audio.getMusicScene(), 'royale');
+    audio.setMusicScene('victory');
+    assert.equal(audio.getMusicScene(), 'victory');
+    audio.setMusicScene('lobby');
+    assert.equal(audio.getMusicScene(), 'lobby');
+
+    const mp3 = readFileSync(new URL('../public/audio/the-perimeter-breach.mp3', import.meta.url));
+    assert.ok(mp3.length > 500_000, 'the lobby/victory music asset is bundled');
+    const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+    const cspHeader = headers.split(/\r?\n/).find((line) => line.includes('Content-Security-Policy'));
+    assert.ok(cspHeader && cspHeader.includes("media-src 'self' blob:"), 'hosted CSP allows same-origin audio');
+    const serverSource = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    assert.ok(serverSource.includes("media-src 'self' blob:"), 'self-hosted CSP allows same-origin audio');
+
+    const quickRef = QUICK_REF_CONTROL_GROUPS.flatMap((group) => group.items);
+    const jumpItem = quickRef.find((item) => item.id === 'jump');
+    const leverItem = quickRef.find((item) => item.id === 'lever-plate');
+    assert.ok(jumpItem && /Space/.test(jumpItem.keyLabel), 'Quick-Ref lists Space for jumping');
+    assert.ok(leverItem && !/Space/.test(leverItem.keyLabel), 'switch levers are E-only');
   });
 
   await test('Game metadata matches package.json and the static HTML shell', () => {

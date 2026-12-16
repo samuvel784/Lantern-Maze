@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { CastleGate } from './CastleGate.ts';
-import { gridToWorld, worldToGrid } from '../../shared/collision.ts';
+import { gridToWorld, worldToGrid, getLobbyPlazaBounds } from '../../shared/collision.ts';
+import {
+  getGatesForRendering,
+  getRelicsForRendering,
+} from '../../shared/mazeMechanics.ts';
+import { AmbientScenery, type AmbientAtmosphere } from './AmbientScenery.ts';
 import type {
   GraphicsQuality,
   MatchWorldState,
@@ -164,6 +169,7 @@ export class MazeRenderer {
   private readonly pingVisuals = new Map<string, PingVisualEntry>();
 
   private readonly relicHuntEnabled: boolean;
+  private ambientScenery: AmbientScenery | null = null;
 
   constructor(
     maze: MazeDefinition,
@@ -171,6 +177,7 @@ export class MazeRenderer {
     quality: GraphicsQuality,
     shadowDistance: ShadowDistanceMode = 'near',
     relicHuntEnabled = true,
+    atmosphere: AmbientAtmosphere = {},
   ) {
     this.maze = maze;
     this.relicHuntEnabled = relicHuntEnabled;
@@ -179,17 +186,24 @@ export class MazeRenderer {
     const wh = maze.wallHeight;
     const gridW = maze.width * cs;
     const gridH = maze.height * cs;
-    const totalW = gridW + 6 * cs;
-    const totalH = gridH + 8 * cs;
     const halfW = gridW / 2;
     const halfH = gridH / 2;
 
-    // 1. Floor spanning open start ground, maze, and open exit ground
-    const floorGeo = new THREE.PlaneGeometry(totalW, totalH);
+    // 1. Ground spanning the maze, lobby plaza and the ambient scenery ring
+    const plaza = getLobbyPlazaBounds(maze);
+    const floorMinX = Math.min(-halfW - 3 * cs, plaza.minX - cs * 8);
+    const floorMaxX = Math.max(halfW + 3 * cs, plaza.maxX + cs * 8);
+    const floorMinZ = Math.min(-halfH - 2 * cs, plaza.minZ - cs * 7);
+    const floorMaxZ = Math.max(halfH + 6 * cs, plaza.maxZ + cs * 8);
+    const floorGeo = new THREE.PlaneGeometry(floorMaxX - floorMinX, floorMaxZ - floorMinZ);
     floorGeo.rotateX(-Math.PI / 2);
     this.geometries.push(floorGeo);
     const floorMesh = new THREE.Mesh(floorGeo, materials.floorStone);
-    floorMesh.position.set(0, 0.002, 2 * cs);
+    floorMesh.position.set(
+      (floorMinX + floorMaxX) / 2,
+      0.002,
+      (floorMinZ + floorMaxZ) / 2,
+    );
     floorMesh.receiveShadow = true;
     this.floorMesh = floorMesh;
     this.group.add(floorMesh);
@@ -283,6 +297,10 @@ export class MazeRenderer {
     this.buildExitResultsBoard(maze, materials);
     this.buildCelebrationFireworks();
 
+    // 8b. Seeded ambient life ring outside the maze bounds (no layout data used)
+    this.ambientScenery = new AmbientScenery(maze, quality, atmosphere);
+    this.group.add(this.ambientScenery.group);
+
     // 9. Key Relics, Pressure Plates, Switches, Dynamic Gates, Markers & Pings
     this.buildMechanicsVisuals(maze, materials);
     this.group.add(this.markerGroup, this.pingGroup);
@@ -374,20 +392,80 @@ export class MazeRenderer {
   }
 
   private buildStartingCourtyard(maze: MazeDefinition, materials: LabyrinthMaterials): void {
-    const cs = maze.cellSize;
-    const gateWorld = gridToWorld(maze, maze.entranceGate, 0);
-    const courtW = cs * 3;
-    const courtD = cs * 2;
-    const courtCenterX = gateWorld.x;
-    const courtCenterZ = gateWorld.z - cs * 1.5;
+    // Large free-roam lobby plaza in front of the start gate.
+    const plaza = getLobbyPlazaBounds(maze);
+    const { centerX, centerZ, width, depth, minX, maxX, minZ, maxZ } = plaza;
 
-    const patioGeo = new THREE.PlaneGeometry(courtW, courtD);
+    const patioGeo = new THREE.PlaneGeometry(width, depth);
     patioGeo.rotateX(-Math.PI / 2);
     this.geometries.push(patioGeo);
     const patio = new THREE.Mesh(patioGeo, materials.floorStone);
-    patio.position.set(courtCenterX, 0.005, courtCenterZ);
+    patio.position.set(centerX, 0.012, centerZ);
     patio.receiveShadow = true;
     this.group.add(patio);
+
+    // Low decorative perimeter wall on three sides; the gate side stays open.
+    const wallH = 0.86;
+    const wallT = 0.34;
+    const addWall = (w: number, d: number, x: number, z: number) => {
+      const geo = new THREE.BoxGeometry(w, wallH, d);
+      this.geometries.push(geo);
+      const wall = new THREE.Mesh(geo, materials.pilasterStone);
+      wall.position.set(x, wallH / 2, z);
+      wall.castShadow = false;
+      wall.receiveShadow = true;
+      this.group.add(wall);
+
+      const capGeo = new THREE.BoxGeometry(w + 0.14, 0.12, d + 0.14);
+      this.geometries.push(capGeo);
+      const cap = new THREE.Mesh(capGeo, materials.trimAccent);
+      cap.position.set(x, wallH + 0.06, z);
+      cap.castShadow = false;
+      cap.receiveShadow = true;
+      this.group.add(cap);
+    };
+    addWall(wallT, depth + wallT * 2, minX - wallT / 2, centerZ);
+    addWall(wallT, depth + wallT * 2, maxX + wallT / 2, centerZ);
+    addWall(width + wallT * 2, wallT, centerX, minZ - wallT / 2);
+
+    // Corner lamp posts with warm glowing orbs (instanced, no extra lights).
+    const cornerPositions: [number, number][] = [
+      [minX - wallT / 2, minZ - wallT / 2],
+      [maxX + wallT / 2, minZ - wallT / 2],
+      [minX - wallT / 2, maxZ],
+      [maxX + wallT / 2, maxZ],
+    ];
+    const postGeo = new THREE.CylinderGeometry(0.14, 0.2, 2.2, 8);
+    this.geometries.push(postGeo);
+    const postMat = materials.trimAccent;
+    const posts = new THREE.InstancedMesh(postGeo, postMat, cornerPositions.length);
+    const orbGeo = new THREE.SphereGeometry(0.2, 10, 8);
+    this.geometries.push(orbGeo);
+    const orbMat = new THREE.MeshStandardMaterial({
+      color: 0xffe2a8,
+      emissive: new THREE.Color(0xff9a3d),
+      emissiveIntensity: 1.55,
+      roughness: 0.35,
+      metalness: 0.05,
+    });
+    this.ownMaterials.push(orbMat);
+    const orbs = new THREE.InstancedMesh(orbGeo, orbMat, cornerPositions.length);
+    const dummy = new THREE.Object3D();
+    cornerPositions.forEach(([px, pz], i) => {
+      dummy.position.set(px, 1.1, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(px, 2.36, pz);
+      dummy.updateMatrix();
+      orbs.setMatrixAt(i, dummy.matrix);
+    });
+    posts.instanceMatrix.needsUpdate = true;
+    orbs.instanceMatrix.needsUpdate = true;
+    posts.castShadow = false;
+    orbs.castShadow = false;
+    this.group.add(posts, orbs);
   }
 
   private buildExitAlcove(maze: MazeDefinition, materials: LabyrinthMaterials): void {
@@ -970,13 +1048,14 @@ export class MazeRenderer {
     const wh = maze.wallHeight;
 
     // 1. Key Relics (only when Relic Hunt is selected; never spawn otherwise)
-    if (this.relicHuntEnabled && maze.relics && maze.relics.length > 0) {
+    const visibleRelics = getRelicsForRendering(maze, this.relicHuntEnabled);
+    if (visibleRelics.length > 0) {
       const pedGeo = new THREE.CylinderGeometry(0.28, 0.36, 0.42, 12);
       const coreGeo = new THREE.OctahedronGeometry(0.26, 0);
       const ringGeo = new THREE.TorusGeometry(0.36, 0.032, 8, 24);
       this.geometries.push(pedGeo, coreGeo, ringGeo);
 
-      for (const relic of maze.relics) {
+      for (const relic of visibleRelics) {
         const w = gridToWorld(maze, relic.coord, 0);
         const rGroup = new THREE.Group();
         rGroup.position.set(w.x, 0, w.z);
@@ -1068,14 +1147,13 @@ export class MazeRenderer {
     }
 
     // 3. Sealed Relic Exit Gate & Shortcut Gates
-    if (maze.gates && maze.gates.length > 0) {
+    const visibleGates = getGatesForRendering(maze, this.relicHuntEnabled);
+    if (visibleGates.length > 0) {
       const barGeo = new THREE.CylinderGeometry(0.075, 0.075, wh * 0.72, 10);
       const crossGeo = new THREE.BoxGeometry(cs * 0.94, 0.16, 0.2);
       this.geometries.push(barGeo, crossGeo);
 
-      for (const gate of maze.gates) {
-        // Relic-sealed exit gate is a Relic Hunt mechanic: never spawn it when the rule is off.
-        if (gate.kind === 'relic_exit' && !this.relicHuntEnabled) continue;
+      for (const gate of visibleGates) {
         const w = gridToWorld(maze, gate.coord, 0);
         const horizontalCorridor =
           gate.coord.x > 0 &&
@@ -1357,6 +1435,7 @@ export class MazeRenderer {
   update(elapsedTime: number, playerX: number, playerZ: number, dt = 0.016): void {
     this.updateShadowPartition(playerX, playerZ);
     this.updateCelebrationFireworks(dt);
+    this.ambientScenery?.update(elapsedTime, dt);
     this.castleGate?.update(playerX, playerZ, dt);
     this.startingGate?.update(playerX, playerZ, dt);
 
@@ -1440,5 +1519,7 @@ export class MazeRenderer {
     this.startBoardCanvas = null;
     this.startBoardDigest = '';
     this.celebrationInstanced = null;
+    this.ambientScenery?.dispose();
+    this.ambientScenery = null;
   }
 }
