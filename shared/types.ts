@@ -331,7 +331,13 @@ export interface MatchRoomSnapshot {
   maxPlayers: number;
   players: PlayerState[];
   createdAt: number;
+  /** Server epoch ms when the starting gate fully opens. */
   startedAt?: number;
+  /**
+   * Server epoch ms when the run clock actually started: the first player
+   * entered the maze. Separate from `startedAt`, which is only the gate opening.
+   */
+  runStartedAt?: number;
   completedAt?: number;
   winnerId?: string;
   winnerName?: string;

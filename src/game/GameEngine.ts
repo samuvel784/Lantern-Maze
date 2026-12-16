@@ -107,7 +107,7 @@ export interface GameEngineCallbacks {
   onSplitRecorded?: (split: SplitTelemetryItem) => void;
   onGhostStatusChange?: (targetMs: number | null) => void;
   onHudHint?: (message: string) => void;
-  /** 3, 2, 1 while the starting gate opens; null when it is open. */
+  /** Countdown seconds while the starting gate opens; null when it is open. */
   onGateCountdownChange?: (secondsLeft: number | null) => void;
   onRivalFinished?: (name: string, timeMs: number) => void;
 }
@@ -202,6 +202,8 @@ export class GameEngine {
   private spectateTargetId: string | null = null;
   private soloCompleted = false;
   private soloFinishedElapsedMs: number | null = null;
+  /** Solo run clock starts only once the player actually steps inside the maze. */
+  private soloTimerStarted = false;
   private localDisplayName = 'Explorer';
   private localColorIndex = 0;
   private matchStartTime = 0;
@@ -891,6 +893,7 @@ export class GameEngine {
     this.paused = false;
     this.soloCompleted = false;
     this.soloFinishedElapsedMs = null;
+    this.soloTimerStarted = false;
     this.soloPauseStartedAt = null;
     this.mazeRenderer?.stopCelebration();
     this.lobbyFrontLight.visible = false;
@@ -948,6 +951,7 @@ export class GameEngine {
     this.paused = false;
     this.soloCompleted = false;
     this.soloFinishedElapsedMs = null;
+    this.soloTimerStarted = false;
     this.soloPauseStartedAt = null;
     this.mazeRenderer?.stopCelebration();
     this.dioramaOrbitYaw = 0;
@@ -1479,6 +1483,7 @@ export class GameEngine {
     this.playerController.setPaused(false);
     this.soloCompleted = false;
     this.soloFinishedElapsedMs = null;
+    this.soloTimerStarted = false;
     this.startGateSealed = false;
     this.localDisplayName = opts.localDisplayName?.trim() || 'Explorer';
     this.localColorIndex = opts.localColorIndex ?? 0;
@@ -2134,7 +2139,8 @@ export class GameEngine {
 
   /**
    * Holds everyone behind the massive starting gate for `remainingMs`. Walking is
-   * frozen (looking still works) and the run clock starts when the gate is open.
+   * frozen (looking still works). The run clock does not start here: it starts
+   * when the first player actually enters the maze.
    */
   beginGateIntro(remainingMs: number): void {
     const remaining = Math.max(0, remainingMs);
@@ -2142,10 +2148,6 @@ export class GameEngine {
     this.gateIntroActive = remaining > 0;
     this.playerController.setMovementFrozen(this.gateIntroActive);
     this.mazeRenderer?.setStartingGateOpen(!this.gateIntroActive, true);
-    if (this.mode === 'solo') {
-      // Keep the stopwatch at 0 until the gate opens.
-      this.matchStartTime = performance.now() + remaining;
-    }
     this.emitGateCountdown(remaining > 0 ? Math.ceil(remaining / 1000) : null);
     if (!this.gateIntroActive) this.onStartingGateOpened();
   }
@@ -2163,8 +2165,7 @@ export class GameEngine {
     this.mazeRenderer?.setStartingGateOpen(true);
     this.audio.playGateOpen();
     this.emitGateCountdown(null);
-    if (this.mode === 'solo') this.matchStartTime = performance.now();
-    this.callbacks.onHudHint?.('The starting gate is open — go!');
+    this.callbacks.onHudHint?.('The starting gate is open — enter the maze to start the timer!');
   }
 
   /** Applies the server's “everyone is inside, the gate is sealed” state. */
@@ -2328,7 +2329,7 @@ export class GameEngine {
     this.playerController.setPaused(paused);
     if (paused) {
       this.audio.resetFootstepCadence();
-      if (this.mode === 'solo' && this.soloPauseStartedAt === null) {
+      if (this.mode === 'solo' && this.soloTimerStarted && this.soloPauseStartedAt === null) {
         this.soloPauseStartedAt = performance.now();
       }
     } else if (this.mode === 'solo' && this.soloPauseStartedAt !== null) {
@@ -2341,7 +2342,7 @@ export class GameEngine {
     if (this.soloFinishedElapsedMs !== null) {
       return this.soloFinishedElapsedMs;
     }
-    if (this.gateIntroActive) return 0;
+    if (!this.soloTimerStarted || this.gateIntroActive) return 0;
     const now = performance.now();
     const pendingPause = this.soloPauseStartedAt !== null ? now - this.soloPauseStartedAt : 0;
     return Math.max(0, now - this.matchStartTime - this.soloPausedAccumulatedMs - pendingPause);
@@ -2813,7 +2814,16 @@ export class GameEngine {
               this.playerController.position.x,
               this.playerController.position.z,
             );
-            if (cell.z >= 1) this.sealStartingGate();
+            if (cell.z >= 1) {
+              // The solo clock starts the moment the explorer actually enters the maze.
+              if (!this.soloTimerStarted) {
+                this.soloTimerStarted = true;
+                this.matchStartTime = performance.now();
+                this.soloPausedAccumulatedMs = 0;
+                this.soloPauseStartedAt = null;
+              }
+              this.sealStartingGate();
+            }
           }
 
           // Spawn local explorer footprints

@@ -123,7 +123,7 @@ interface GameHUDProps {
   onSendCallout: (calloutId: QuickCalloutId) => void;
   onCalloutWheelOpenChange?: (open: boolean) => void;
   celebrating?: boolean;
-  /** 3, 2, 1 while the starting gate opens; null once it is open. */
+  /** Countdown seconds while the starting gate opens; null once it is open. */
   gateCountdown?: number | null;
   onOpenHandbook?: () => void;
   /** Finished multiplayer players may optionally follow the remaining runners. */
@@ -775,7 +775,9 @@ export function GameHUD({
           ) : (
             !royale && (
               <p className="text-[9px] leading-tight text-[#9ca3af]">
-                Or walk back in to help. Your time stays frozen.
+                {royale
+                  ? 'Or walk back in to help. Your race time stays frozen.'
+                  : 'Or walk back in to help. The squad timer keeps running.'}
               </p>
             )
           )}
@@ -894,11 +896,14 @@ export function GameHUD({
           {!isSolo && !celebrating && localMatchPlayer?.reachedExit && remainingRunnersCount > 0 && (
             <div className="rounded-lg border border-[#4ad295]/55 bg-[#0d1c16]/94 px-3 py-1 sm:px-3.5 sm:py-1.5 text-center shadow-lg">
               <div className="text-[11px] sm:text-xs font-semibold text-[#4ad295]">
-                Finished in {formatStopwatch(localMatchPlayer.exitTimeMs ?? elapsedMs)} ·{' '}
-                {remainingRunnersCount} teammate{remainingRunnersCount === 1 ? '' : 's'} still inside
+                {royale
+                  ? `Finished in ${formatStopwatch(localMatchPlayer.exitTimeMs ?? elapsedMs)} · ${remainingRunnersCount} still inside`
+                  : `You escaped — squad timer keeps running · ${remainingRunnersCount} teammate${remainingRunnersCount === 1 ? '' : 's'} still inside`}
               </div>
               <p className="hidden sm:block text-[10px] text-[#c6f6d5]">
-                Your timer is stopped — feel free to head back inside and help teammates!
+                {royale
+                  ? 'Your race timer is stopped — wait for the other racers to finish.'
+                  : 'Final squad time stops when everyone exits — feel free to head back inside and help teammates!'}
               </p>
             </div>
           )}

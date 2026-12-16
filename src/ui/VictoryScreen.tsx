@@ -141,10 +141,12 @@ export function VictoryScreen({
         return (a.exitTimeMs ?? Number.POSITIVE_INFINITY) - (b.exitTimeMs ?? Number.POSITIVE_INFINITY);
       })
     : [...players].sort((a, b) => {
-        if (a.reachedExit && b.reachedExit) return (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0);
-        if (a.reachedExit) return -1;
-        if (b.reachedExit) return 1;
-        return 0;
+        if (a.reachedExit !== b.reachedExit) return a.reachedExit ? -1 : 1;
+        // Co-op finishers share the final squad time, so exit order decides rank.
+        if (a.placement && b.placement) return a.placement - b.placement;
+        if (a.placement) return -1;
+        if (b.placement) return 1;
+        return (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0);
       });
 
   return (

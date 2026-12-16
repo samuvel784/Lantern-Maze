@@ -248,7 +248,10 @@ interface InternalMatch {
   hostId: string;
   players: Map<string, InternalPlayer>;
   createdAt: number;
+  /** Server epoch ms when the starting gate fully opens (players may move). */
   startedAt?: number;
+  /** Server epoch ms when the first player actually entered the maze (run clock start). */
+  runStartedAt?: number;
   completedAt?: number;
   winnerId?: string;
   winnerName?: string;
@@ -334,6 +337,7 @@ export class MatchManager {
       })),
       createdAt: match.createdAt,
       startedAt: match.startedAt,
+      runStartedAt: match.runStartedAt,
       completedAt: match.completedAt,
       winnerId: match.winnerId,
       winnerName: match.winnerName,
@@ -701,10 +705,25 @@ export class MatchManager {
     this.resetForNextRun(match);
 
     match.status = 'playing';
-    // The run clock starts when the starting gate has fully opened, not now.
+    // The gate takes GATE_INTRO_MS to open; the run clock only starts once the
+    // first connected player actually enters the maze (see updatePlayerMovement).
     match.startedAt = Date.now() + GATE_INTRO_MS;
+    match.runStartedAt = undefined;
 
     return { ok: true, data: this.toSnapshot(match) };
+  }
+
+  /**
+   * Co-op squads share one clock: when the last runner exits, every finishing
+   * member receives the same final squad time. Royale keeps each racer's own
+   * finish time because it is a race.
+   */
+  private finalizeSharedSquadTime(match: InternalMatch, completedAt: number): void {
+    if (match.rules.royale || match.runStartedAt === undefined) return;
+    const finalMs = Math.max(0, completedAt - match.runStartedAt);
+    for (const p of match.players.values()) {
+      if (p.reachedExit) p.exitTimeMs = finalMs;
+    }
   }
 
   /**
@@ -731,6 +750,7 @@ export class MatchManager {
 
     match.status = 'waiting';
     match.startedAt = undefined;
+    match.runStartedAt = undefined;
     match.completedAt = undefined;
     match.winnerId = undefined;
     match.winnerName = undefined;
@@ -899,8 +919,10 @@ export class MatchManager {
       match.winnerId &&
       this.getRemainingRunners(match).length === 0
     ) {
+      const completedAt = Date.now();
       match.status = 'completed';
-      match.completedAt = Date.now();
+      match.completedAt = completedAt;
+      this.finalizeSharedSquadTime(match, completedAt);
       victorySnapshot = this.toSnapshot(match);
     }
 
@@ -1070,6 +1092,19 @@ export class MatchManager {
     player.moving = Boolean(payload.moving);
     player.sprinting = Boolean(payload.sprinting);
 
+    // The shared run clock starts when the first connected player actually
+    // enters the maze interior (past the entrance archway row).
+    let runClockStarted = false;
+    if (
+      match.status === 'playing' &&
+      match.runStartedAt === undefined &&
+      player.connected &&
+      worldToGrid(match.maze, player.position.x, player.position.z).z >= 1
+    ) {
+      match.runStartedAt = now;
+      runClockStarted = true;
+    }
+
     let worldStateChanged = false;
 
     // Check Relic collection
@@ -1122,12 +1157,15 @@ export class MatchManager {
       !player.reachedExit &&
       isAtExit(match.maze, player.position.x, player.position.z)
     ) {
-      const elapsedMs = match.startedAt ? now - match.startedAt : 0;
+      const elapsedMs = match.runStartedAt !== undefined ? Math.max(0, now - match.runStartedAt) : 0;
       player.reachedExit = true;
-      player.exitTimeMs = elapsedMs;
       player.placement = Array.from(match.players.values()).filter((p) => p.reachedExit).length;
-      if (match.rules.royale && !match.finishDeadlineAt) {
-        match.finishDeadlineAt = now + ROYALE_FINISH_WINDOW_MS;
+      if (match.rules.royale) {
+        // Maze Royale is a race: each racer keeps their own finish time.
+        player.exitTimeMs = elapsedMs;
+        if (!match.finishDeadlineAt) {
+          match.finishDeadlineAt = now + ROYALE_FINISH_WINDOW_MS;
+        }
       }
       playerExited = {
         playerId: player.id,
@@ -1143,10 +1181,15 @@ export class MatchManager {
       if (this.getRemainingRunners(match).length === 0) {
         match.status = 'completed';
         match.completedAt = now;
+        this.finalizeSharedSquadTime(match, now);
         victorySnapshot = this.toSnapshot(match);
+        updatedSnapshot = undefined;
       } else {
         updatedSnapshot = this.toSnapshot(match);
       }
+    } else if (runClockStarted && !updatedSnapshot) {
+      // Broadcast the shared clock start so every client's HUD starts together.
+      updatedSnapshot = this.toSnapshot(match);
     }
 
     return {
@@ -1469,8 +1512,10 @@ export class MatchManager {
       match.winnerId &&
       this.getRemainingRunners(match).length === 0
     ) {
+      const completedAt = Date.now();
       match.status = 'completed';
-      match.completedAt = Date.now();
+      match.completedAt = completedAt;
+      this.finalizeSharedSquadTime(match, completedAt);
       victorySnapshot = this.toSnapshot(match);
     }
 

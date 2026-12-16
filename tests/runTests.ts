@@ -565,7 +565,7 @@ async function run(): Promise<void> {
   });
 
   // 7b. Maze Royale: 7 players, safe spawns, placements, finish window, DNF
-  await test('Maze Royale holds 7 players with safe unique spawns, ranks finishers, and ends after the finish window', () => {
+  await test('Maze Royale holds 7 players with safe unique spawns, ranks finishers, and ends after the finish window', async () => {
     assert.equal(ROYALE_MAX_PLAYERS, 7);
     for (const maze of MAZES) {
       const points = Array.from({ length: ROYALE_MAX_PLAYERS }, (_, i) =>
@@ -621,11 +621,44 @@ async function run(): Promise<void> {
     const maze = getMazeById('maze_001')!;
     const exitPos = gridToWorld(maze, maze.exit, 0);
     const internals = mm as unknown as {
-      matches: Map<string, { startedAt: number; players: Map<string, { position: { x: number; z: number }; lastMoveAt: number }> }>;
+      matches: Map<
+        string,
+        {
+          startedAt: number;
+          runStartedAt?: number;
+          players: Map<string, { position: { x: number; y?: number; z: number }; lastMoveAt: number }>;
+        }
+      >;
     };
     const match = internals.matches.get(started.data!.matchId)!;
     // Skip the starting-gate intro for this movement test.
     match.startedAt = Date.now() - 1000;
+    assert.equal(
+      mm.getMatchSnapshot(started.data!.matchId)!.runStartedAt,
+      undefined,
+      'the Royale clock waits for the first racer to enter the maze',
+    );
+    const inside = gridToWorld(maze, { x: maze.entranceGate.x, z: 1 }, 0);
+    // Place the racer on the first interior row, then send a valid move there.
+    match.players.get('g1')!.position = { x: inside.x, y: 0, z: inside.z };
+    match.players.get('g1')!.lastMoveAt = Date.now() - 300;
+    const entry = mm.updatePlayerMovement('g1', {
+      seq: 1,
+      x: inside.x,
+      y: 0,
+      z: inside.z,
+      yaw: 0,
+      pitch: 0,
+      moving: true,
+      sprinting: false,
+    });
+    assert.ok(entry, 'first racer can enter the maze');
+    assert.equal(entry!.player.reachedExit, false);
+    const startedSnap = mm.getMatchSnapshot(started.data!.matchId)!;
+    assert.ok(typeof startedSnap.runStartedAt === 'number', 'first entry starts the shared Royale clock');
+    // Pretend the first racer entered five seconds ago so finish times are distinguishable.
+    match.runStartedAt = Date.now() - 5000;
+
     const escape = (id: string, seq: number) => {
       const pl = match.players.get(id)!;
       pl.position.x = exitPos.x;
@@ -635,16 +668,26 @@ async function run(): Promise<void> {
     };
     const first = escape('g3', 1);
     assert.ok(first?.playerExited, 'first escape is recorded');
+    const firstExitMs = first!.player.exitTimeMs!;
+    assert.ok(firstExitMs >= 4900, 'first racer keeps their own escape time');
     const afterFirst = mm.getMatchSnapshot(started.data!.matchId)!;
     assert.equal(afterFirst.players.find((p) => p.id === 'g3')!.placement, 1);
     assert.ok(
       afterFirst.finishInMs !== undefined && afterFirst.finishInMs <= ROYALE_FINISH_WINDOW_MS && afterFirst.finishInMs > 0,
       'finish countdown starts at the first escape',
     );
+    await new Promise((r) => setTimeout(r, 25));
     escape('g5', 1);
     const afterSecond = mm.getMatchSnapshot(started.data!.matchId)!;
     assert.equal(afterSecond.players.find((p) => p.id === 'g5')!.placement, 2);
     assert.equal(afterSecond.status, 'playing');
+    const g3 = afterSecond.players.find((p) => p.id === 'g3')!;
+    const g5 = afterSecond.players.find((p) => p.id === 'g5')!;
+    assert.equal(g3.exitTimeMs, firstExitMs, 'an earlier racer’s time is not overwritten by later finishers');
+    assert.ok(
+      typeof g5.exitTimeMs === 'number' && g5.exitTimeMs > firstExitMs,
+      'Maze Royale keeps individual race finish times',
+    );
 
     // Nothing ends early, then the window expires and the rest are DNF
     assert.equal(mm.expireFinishDeadlines(Date.now() + 5_000).length, 0);
@@ -1699,8 +1742,8 @@ async function run(): Promise<void> {
     assert.equal(generateProceduralMaze(seedParams).weather, generateProceduralMaze(seedParams).weather);
   });
 
-  // 16. Staged Co-op Exit (waits for last player, freezes finisher timer, allows re-entry to help, shifted joystick layout)
-  await test('MatchManager waits for last co-op player to exit, freezes finisher exitTimeMs, allows re-entry plate help, and shifts default joystick', async () => {
+  // 16. Staged Co-op Exit (waits for last player, one shared squad timer, allows re-entry to help, shifted joystick layout)
+  await test('MatchManager waits for last co-op player to exit, shares one squad timer, allows re-entry plate help, and shifts default joystick', async () => {
     // Shifted joystick default (further right & higher than old 0.11, 0.78)
     assert.ok(DEFAULT_HUD_LAYOUT.controls.joystick.x > 0.12);
     assert.ok(DEFAULT_HUD_LAYOUT.controls.joystick.y < 0.76);
@@ -1753,9 +1796,10 @@ async function run(): Promise<void> {
     };
 
     // Place p1 near south exit tile inside internal state via valid collision-free path or check direct short step from threshold
-    const matchInternal = (mm as unknown as { matches: Map<string, { startedAt: number; players: Map<string, { position: { x: number; y: number; z: number } }> }> }).matches.get(room.data!.matchId)!;
-    // Skip the starting-gate intro for this movement test.
+    const matchInternal = (mm as unknown as { matches: Map<string, { startedAt: number; runStartedAt?: number; players: Map<string, { position: { x: number; y: number; z: number } }> }> }).matches.get(room.data!.matchId)!;
+    // Skip the starting-gate intro for this movement test; shared clock already running.
     matchInternal.startedAt = Date.now() - 1000;
+    matchInternal.runStartedAt = Date.now() - 5000;
     matchInternal.players.get('p1')!.position = {
       x: exitGateWorld.x,
       y: PLAYER_EYE_HEIGHT,
@@ -1765,13 +1809,18 @@ async function run(): Promise<void> {
     const p1ExitRes = stepPlayerTo('p1', exitGateWorld.x, halfH + 0.55);
     assert.ok(p1ExitRes?.playerExited, 'First player stepping outside should record exit');
     assert.equal(p1ExitRes?.victorySnapshot, undefined, 'Match must wait until last player finishes');
-    const frozenTimeMs = p1ExitRes!.player.exitTimeMs!;
-    assert.ok(typeof frozenTimeMs === 'number' && frozenTimeMs >= 0);
+    const p1ExitAtMs = p1ExitRes!.playerExited!.elapsedMs;
+    assert.ok(p1ExitAtMs >= 4900, 'exit notification uses the elapsed squad clock at that moment');
+    assert.equal(
+      p1ExitRes!.player.exitTimeMs,
+      undefined,
+      'co-op finisher has no frozen personal time while the squad timer keeps running',
+    );
     assert.equal(p1ExitRes!.updatedSnapshot?.status, 'playing');
 
     await new Promise((r) => setTimeout(r, 25));
 
-    // Finished p1 walks back INSIDE the maze to help teammate — movement must succeed and exitTimeMs stays frozen
+    // Finished p1 walks back INSIDE the maze to help teammate — movement must succeed and the shared clock keeps running
     const plate = maze.plates?.find((pl) => pl.kind === 'plate');
     if (plate) {
       const plateWorld = gridToWorld(maze, plate.coord, 0);
@@ -1792,7 +1841,11 @@ async function run(): Promise<void> {
       });
       assert.ok(helpRes, 'Finished player must still be able to move inside maze to help');
       assert.equal(helpRes!.player.reachedExit, true);
-      assert.equal(helpRes!.player.exitTimeMs, frozenTimeMs, 'Finisher timer must remain permanently frozen');
+      assert.equal(
+        helpRes!.player.exitTimeMs,
+        undefined,
+        'Finisher exitTimeMs is only finalized when the last runner exits',
+      );
       assert.ok(helpRes!.worldState?.activePlateIds.includes(plate.id), 'Finished helper must activate pressure plate for teammate');
     }
 
@@ -1805,8 +1858,16 @@ async function run(): Promise<void> {
     const p2ExitRes = stepPlayerTo('p2', exitGateWorld.x, halfH + 0.55);
     assert.ok(p2ExitRes?.playerExited);
     assert.ok(p2ExitRes?.victorySnapshot, 'Match victory triggers when the final runner exits');
-    assert.equal(p2ExitRes!.victorySnapshot!.status, 'completed');
-    assert.ok(p2ExitRes!.victorySnapshot!.players.every((p) => p.reachedExit));
+    const finalSnap = p2ExitRes!.victorySnapshot!;
+    assert.equal(finalSnap.status, 'completed');
+    assert.ok(finalSnap.players.every((p) => p.reachedExit));
+    const sharedTimes = new Set(finalSnap.players.map((p) => p.exitTimeMs));
+    assert.equal(sharedTimes.size, 1, 'all co-op members receive the same final squad time');
+    const sharedMs = [...sharedTimes][0]!;
+    assert.ok(typeof sharedMs === 'number' && sharedMs > p1ExitAtMs, 'squad clock runs until the last member exits');
+    assert.equal(finalSnap.winnerName, 'RunnerOne', 'first to exit still leads the squad');
+    assert.equal(finalSnap.players.find((p) => p.id === 'p1')!.placement, 1);
+    assert.equal(finalSnap.players.find((p) => p.id === 'p2')!.placement, 2);
   });
 
   // 17. Customizable Quick-Chat Macros validation, sanitization & key label formatting
@@ -2130,8 +2191,9 @@ async function run(): Promise<void> {
     assert.ok(safe.settings.hudLayout.controls.joystick.x <= 0.94);
   });
 
-  // 33. Starting gate holds everyone, then the run clock begins
-  await test('Starting gate holds players and the run clock starts when it opens', () => {
+  // 33. Starting gate holds everyone for GATE_INTRO_MS, then the run clock starts on maze entry
+  await test('Starting gate holds players for 10 seconds and the run clock starts only when entering the maze', () => {
+    assert.equal(GATE_INTRO_MS, 10_000);
     const mm = new MatchManager();
     const room = mm.createPrivateMatch('gate-1', 'maze_001', 'GateRunner', 0, undefined, {
       relicHunt: false,
@@ -2140,8 +2202,10 @@ async function run(): Promise<void> {
     const started = mm.startMatch('gate-1');
     assert.ok(started.ok);
     const startedAt = started.data!.startedAt!;
-    assert.ok(startedAt > Date.now(), 'run clock is in the future during the intro');
+    assert.ok(startedAt > Date.now(), 'gate opening time is in the future during the intro');
+    assert.ok(startedAt - Date.now() > GATE_INTRO_MS - 250, 'the intro lasts 10 seconds');
     assert.ok(startedAt - Date.now() <= GATE_INTRO_MS + 100);
+    assert.equal(started.data!.runStartedAt, undefined, 'the run clock is not running during the gate intro');
 
     const maze = getMazeById('maze_001')!;
     const gatePos = gridToWorld(maze, maze.entranceGate, PLAYER_EYE_HEIGHT);
@@ -2171,8 +2235,13 @@ async function run(): Promise<void> {
       seq: 2,
     });
     assert.ok(allowed, 'movement works after the gate opens');
+    assert.equal(
+      mm.getMatchSnapshot(room.data!.matchId)!.runStartedAt,
+      undefined,
+      'the gate opening alone does not start the run clock',
+    );
 
-    // Move the runner fully inside, then confirm the gate seals and blocks the way out.
+    // Move the runner fully inside, then confirm the clock starts and the gate seals behind them.
     const internal = (
       mm as unknown as {
         matches: Map<
@@ -2190,6 +2259,7 @@ async function run(): Promise<void> {
     const runner = internal.players.get('gate-1')!;
     runner.position = { x: inside.x, y: PLAYER_EYE_HEIGHT, z: inside.z };
     runner.lastMoveAt = Date.now() - 300;
+    const entryMoveAt = Date.now();
     const entered = mm.updatePlayerMovement('gate-1', {
       x: inside.x,
       y: PLAYER_EYE_HEIGHT,
@@ -2201,7 +2271,15 @@ async function run(): Promise<void> {
       seq: 3,
     });
     assert.ok(entered);
-    const sealed = mm.getMatchSnapshot(room.data!.matchId)!;
+    const enteredSnap = mm.getMatchSnapshot(room.data!.matchId)!;
+    assert.ok(
+      typeof enteredSnap.runStartedAt === 'number' &&
+        enteredSnap.runStartedAt >= entryMoveAt &&
+        enteredSnap.runStartedAt <= Date.now(),
+      'entering the maze starts the run clock',
+    );
+    assert.equal(entered!.updatedSnapshot?.runStartedAt, enteredSnap.runStartedAt);
+    const sealed = enteredSnap;
     assert.ok(sealed.startGateClosedAt, 'the start gate seals once everyone is inside');
 
     const courtyard = gridToWorld(maze, { x: maze.entranceGate.x, z: -1 }, PLAYER_EYE_HEIGHT);
@@ -2433,6 +2511,7 @@ async function run(): Promise<void> {
     assert.equal(back.data!.winnerId, undefined);
     assert.equal(back.data!.completedAt, undefined);
     assert.equal(back.data!.startedAt, undefined);
+    assert.equal(back.data!.runStartedAt, undefined);
     for (const p of back.data!.players) {
       assert.equal(p.reachedExit, false, 'run progress cleared');
       assert.equal(p.exitTimeMs, undefined);

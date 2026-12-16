@@ -23,7 +23,12 @@ export function VictoryCelebrationBanner({
 }: VictoryCelebrationBannerProps) {
   const sortedFinishers = [...players]
     .filter((p) => p.reachedExit)
-    .sort((a, b) => (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0));
+    .sort((a, b) => {
+      if (a.placement && b.placement) return a.placement - b.placement;
+      if (a.placement) return -1;
+      if (b.placement) return 1;
+      return (a.exitTimeMs ?? 0) - (b.exitTimeMs ?? 0);
+    });
 
   return (
     <div className="safe-area-hud pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-between py-6 sm:py-8">

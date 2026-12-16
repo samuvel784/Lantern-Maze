@@ -368,6 +368,9 @@ export default function App() {
 
   const [elapsedMs, setElapsedMs] = useState(0);
   const playStartTimestampRef = useRef(0);
+  // Anchors the shared run clock to the local monotonic clock once a snapshot
+  // reports `runStartedAt`, so client/server clock skew cannot offset the HUD.
+  const runClockAnchorRef = useRef<{ serverRunStartedAt: number; localStartedAt: number } | null>(null);
   const [fps, setFps] = useState(60);
   const [torchEnabled, setTorchEnabled] = useState(true);
   const [lanternMode, setLanternMode] = useState<LanternMode>(
@@ -704,19 +707,20 @@ export default function App() {
       onPlayerExited: ({ playerId, displayName, elapsedMs: playerMs }) => {
         audioRef.current?.playExitDiscovered();
         const selfId = networkRef.current?.getSocketId() || '';
+        const isRoyale = Boolean(matchRef.current?.rules.royale);
         if (playerId === selfId) {
-          setElapsedMs(playerMs);
+          if (isRoyale) setElapsedMs(playerMs);
           pushNotice(
-            rulesRef.current.royale
+            isRoyale
               ? `You escaped in ${formatStopwatch(playerMs)}! Waiting for the other racers...`
-              : `Exited in ${formatStopwatch(playerMs)}! Wait outside or head back inside to help teammates.`,
+              : `You reached the exit at ${formatStopwatch(playerMs)}! Squad timer keeps running until everyone exits.`,
             4200,
           );
         } else {
           pushNotice(
-            rulesRef.current.royale
+            isRoyale
               ? `${displayName} escaped in ${formatStopwatch(playerMs)}!`
-              : `${displayName} finished in ${formatStopwatch(playerMs)}!`,
+              : `${displayName} reached the exit at ${formatStopwatch(playerMs)}!`,
             3200,
           );
         }
@@ -733,12 +737,12 @@ export default function App() {
           (snapshot.proceduralParams
             ? generateProceduralMaze(snapshot.proceduralParams)
             : getMazeById(snapshot.mazeId) ?? selectedMazeDef);
-        const totalMs =
-          snapshot.completedAt && snapshot.startedAt
-            ? snapshot.completedAt - snapshot.startedAt
-            : performance.now() - playStartTimestampRef.current;
         const selfId = networkRef.current?.getSocketId() || '';
         const selfPlayer = snapshot.players.find((p) => p.id === selfId);
+        const totalMs =
+          snapshot.completedAt && snapshot.runStartedAt !== undefined
+            ? Math.max(0, snapshot.completedAt - snapshot.runStartedAt)
+            : (selfPlayer?.exitTimeMs ?? Math.max(0, performance.now() - playStartTimestampRef.current));
         const localDisplayElapsed = selfPlayer?.exitTimeMs ?? totalMs;
         setElapsedMs(localDisplayElapsed);
 
@@ -1164,18 +1168,38 @@ export default function App() {
     showEndlessModal,
   ]);
 
-  // Live elapsed time while exploring (solo freezes on pause/exit; co-op freezes once the local player exits).
+  // Live elapsed time while exploring: starts once the maze is entered.
+  // Solo freezes on pause/exit; co-op runs until the last connected teammate exits;
+  // Maze Royale freezes each racer's own timer at their exit.
   // The HUD's stopwatch polls this itself, so the app does not re-render ten times a second.
   const getLiveElapsedMs = useCallback((): number => {
     if (isSoloRef.current && engineRef.current) {
       return engineRef.current.getActiveSoloElapsedMs();
     }
+    const snap = matchRef.current;
     const selfId = networkRef.current?.getSocketId() || '';
-    const selfPlayer = matchRef.current?.players.find((p) => p.id === selfId);
+    const selfPlayer = snap?.players.find((p) => p.id === selfId);
+    // Royale: own finish time stays frozen. Co-op: after the match completes, the
+    // server has written the shared final squad time onto every finisher.
     if (selfPlayer?.reachedExit && typeof selfPlayer.exitTimeMs === 'number') {
       return selfPlayer.exitTimeMs;
     }
-    return performance.now() - playStartTimestampRef.current;
+    if (!snap || typeof snap.runStartedAt !== 'number') {
+      return 0;
+    }
+    if (snap.status === 'completed' && snap.completedAt) {
+      return Math.max(0, snap.completedAt - snap.runStartedAt);
+    }
+    const anchor = runClockAnchorRef.current;
+    if (anchor && anchor.serverRunStartedAt === snap.runStartedAt) {
+      return Math.max(0, performance.now() - anchor.localStartedAt);
+    }
+    // First snapshot carrying this run start: start a local monotonic anchor,
+    // allowing up to 1.5 s for the packet to arrive.
+    const arrivedAfterMs = Math.min(Math.max(0, Date.now() - snap.runStartedAt), 1500);
+    const localStartedAt = performance.now() - arrivedAfterMs;
+    runClockAnchorRef.current = { serverRunStartedAt: snap.runStartedAt, localStartedAt };
+    return arrivedAfterMs;
   }, []);
 
   // Global Escape handling for Settings, Handbook, Map Drawer, Profile Modal & Pause Menu
@@ -1654,6 +1678,7 @@ export default function App() {
     const targetMaze = launch?.maze ?? selectedMazeDef;
 
     playStartTimestampRef.current = performance.now();
+    runClockAnchorRef.current = null;
     setElapsedMs(0);
     setScreen('playing');
 
@@ -1683,7 +1708,8 @@ export default function App() {
         initialWorldState: snap.worldState,
         atmosphereSeed: `${snap.matchId}:${snap.mazeId}:${snap.startedAt ?? 0}`,
       });
-      // The server starts the run clock when the starting gate opens.
+      // The server forces the starting gate open after its intro; the run clock
+      // itself starts only when the first player enters the maze (runStartedAt).
       const gateRemainingMs = Math.max(0, (snap.startedAt ?? Date.now()) - Date.now());
       engine.beginGateIntro(gateRemainingMs);
       playStartTimestampRef.current = performance.now() + gateRemainingMs;

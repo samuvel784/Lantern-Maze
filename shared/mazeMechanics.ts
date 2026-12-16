@@ -27,8 +27,11 @@ export const COOP_MAX_PLAYERS = 4;
 export const ROYALE_MAX_PLAYERS = 7;
 /** After the first player escapes in Maze Royale, everyone else has this long to finish. */
 export const ROYALE_FINISH_WINDOW_MS = 60_000;
-/** Time the massive starting gate takes to open. The run timer starts when it is fully open. */
-export const GATE_INTRO_MS = 3000;
+/**
+ * Time the massive starting gate takes to open. The run clock does not start
+ * here: it starts when the first player actually enters the maze.
+ */
+export const GATE_INTRO_MS = 10_000;
 
 export type ConcreteTimeOfDay = Exclude<TimeOfDayPreset, 'random'>;
 
