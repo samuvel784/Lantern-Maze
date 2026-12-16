@@ -9,6 +9,7 @@ import type { CampaignProgress } from '../storage/CampaignStorage.ts';
 import type { LocalProfile } from '../storage/ProfileStorage.ts';
 import { computeUnlocksFromStorage, getTopBadge } from '../storage/UnlockStorage.ts';
 import { formatElapsedTime } from '../utils/format.ts';
+import { mazeOrderLabel } from '../utils/mazeLabel.ts';
 
 interface PlayerIdentityModalProps {
   profile: LocalProfile;
@@ -247,7 +248,7 @@ export function PlayerIdentityModal({
                         className="flex items-center justify-between rounded border border-white/5 bg-[#12151c] px-2.5 py-1.5"
                       >
                         <span className="truncate text-[#e6dfd3]">
-                          #{maze.order} {maze.name}
+                          {mazeOrderLabel(maze)} {maze.name}
                         </span>
                         <span className="font-mono-tabular font-semibold text-[#f4c55b] shrink-0">
                           {formatElapsedTime(ms)}

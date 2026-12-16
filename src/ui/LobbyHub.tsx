@@ -51,6 +51,7 @@ import type { CampaignProgress } from '../storage/CampaignStorage.ts';
 import type { LocalProfile } from '../storage/ProfileStorage.ts';
 import type { CustomHudLayout, TouchControlsMode } from '../storage/SettingsStorage.ts';
 import { copyText } from '../utils/clipboard.ts';
+import { mazeOrderLabel } from '../utils/mazeLabel.ts';
 import { InviteModal } from './InviteModal.tsx';
 import { GhostChallengeModal } from './GhostChallengeModal.tsx';
 import { VirtualSprintJoystick } from './VirtualSprintJoystick.tsx';
@@ -135,8 +136,8 @@ function LobbyWorldEmblem({ maze }: { maze: MazeDefinition }) {
       aria-hidden="true"
     >
       <Compass className="h-4 w-4 text-[#d4a037]" />
-      <span className="font-mono-tabular text-[9px] font-bold text-[#f2ece1]">
-        #{String(maze.order).padStart(2, '0')}
+      <span className="font-mono-tabular text-[9px] font-bold uppercase text-[#f2ece1]">
+        {mazeOrderLabel(maze)}
       </span>
     </div>
   );
@@ -1272,7 +1273,7 @@ export function LobbyHub({
               <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#d4a037]">
                 <Compass className="h-3 w-3 shrink-0" />
                 <span>
-                  #{selectedMaze.order} · {selectedMaze.difficulty}
+                  {mazeOrderLabel(selectedMaze)} · {selectedMaze.difficulty}
                 </span>
               </div>
               <div className="truncate text-xs sm:text-sm font-bold text-[#f2ece1] max-w-[105px] sm:max-w-[160px]">

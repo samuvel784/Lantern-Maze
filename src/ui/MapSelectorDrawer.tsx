@@ -18,6 +18,7 @@ import {
   type CampaignProgress,
 } from '../storage/CampaignStorage.ts';
 import { formatElapsedTime } from '../utils/format.ts';
+import { mazeOrderLabel } from '../utils/mazeLabel.ts';
 
 interface MapSelectorDrawerProps {
   mazes: readonly MazeDefinition[];
@@ -75,8 +76,8 @@ function WorldEmblemBadge({ maze }: { maze: MazeDefinition }) {
       aria-hidden="true"
     >
       <Compass className="h-6 w-6 text-[#d4a037]" />
-      <span className="font-mono-tabular text-xs font-bold text-[#f2ece1]">
-        #{String(maze.order).padStart(2, '0')}
+      <span className="font-mono-tabular text-[10px] font-bold uppercase text-[#f2ece1]">
+        {mazeOrderLabel(maze)}
       </span>
     </div>
   );
@@ -96,6 +97,7 @@ export function MapSelectorDrawer({
 }: MapSelectorDrawerProps) {
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | MazeDifficulty>('All');
   const campaignStats = useMemo(() => getCampaignStats(campaign), [campaign]);
+  const challengeCount = useMemo(() => mazes.filter((m) => m.isProcedural).length, [mazes]);
 
   const filteredMazes = useMemo(() => {
     if (difficultyFilter === 'All') return mazes;
@@ -120,7 +122,8 @@ export function MapSelectorDrawer({
             <Layers className="h-5 w-5 text-[#d4a037]" />
             <div>
               <h2 className="font-display text-lg sm:text-xl font-bold text-[#f2ece1]">
-                Lantern Maze Atlas · {mazes.length} Worlds
+                Lantern Maze Atlas · {campaignStats.totalCount} Worlds
+                {challengeCount > 0 ? ` · ${challengeCount} Challenges` : ''}
               </h2>
               <p className="text-[11px] text-[#9ca3af]">
                 Collection · {campaignStats.currentChapterName} · {campaignStats.percentage}% Completed
@@ -241,7 +244,7 @@ export function MapSelectorDrawer({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="font-mono-tabular text-[11px] font-bold text-[#d4a037]">
-                          #{maze.order}
+                          {mazeOrderLabel(maze)}
                         </span>
                         <span className="truncate text-sm font-bold text-[#f2ece1]">
                           {maze.name}
@@ -336,7 +339,7 @@ export function MapSelectorDrawer({
           <div className="text-xs text-[#c6c1b8]">
             Selected:{' '}
             <span className="font-semibold text-[#f4c55b]">
-              #{selectedMaze.order} {selectedMaze.name}
+              {mazeOrderLabel(selectedMaze)} {selectedMaze.name}
             </span>{' '}
             ({selectedMaze.difficulty})
           </div>

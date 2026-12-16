@@ -126,7 +126,6 @@ export class SceneManager {
   private baseKeyIntensity = 0.65;
   private fogMultiplier = 1;
   private ambientMultiplier = 1;
-  private lanternOnlyLighting = false;
   private activeWeather: WeatherType = 'clear';
   private stormFlashIntensity = 0;
   private nextStormFlashIn = 6;
@@ -385,22 +384,10 @@ export class SceneManager {
     this.baseHemiSky.set(hemiSky);
     this.baseHemiGround.set(hemiGround);
     this.syncHemisphereTint();
-    this.hemiLight.intensity = this.lanternOnlyLighting ? 0 : this.baseAmbientIntensity;
+    this.hemiLight.intensity = this.baseAmbientIntensity;
 
     this.keyLight.color.set(sunColor);
-    this.keyLight.intensity = this.lanternOnlyLighting ? 0 : this.baseKeyIntensity;
-  }
-
-  /**
-   * Inside a maze run the player's lantern is the only light source: the
-   * hemisphere, directional and environment fills are switched off.
-   */
-  setLanternOnlyLighting(enabled: boolean): void {
-    if (this.lanternOnlyLighting === enabled) return;
-    this.lanternOnlyLighting = enabled;
-    this.scene.environmentIntensity = enabled ? 0 : 1;
-    this.hemiLight.intensity = enabled ? 0 : this.baseAmbientIntensity;
-    this.keyLight.intensity = enabled ? 0 : this.baseKeyIntensity;
+    this.keyLight.intensity = this.baseKeyIntensity;
   }
 
   private syncHemisphereTint(): void {
@@ -455,15 +442,10 @@ export class SceneManager {
     }
     const ambientPulseGain =
       1 + (this.lanternPulseFactor - 1) * 0.28 * Math.min(1, this.lanternTintCurrentMix * 3.5);
-    if (this.lanternOnlyLighting) {
-      this.hemiLight.intensity = 0;
-      this.keyLight.intensity = 0;
-    } else {
-      this.hemiLight.intensity =
-        this.baseAmbientIntensity * this.ambientMultiplier * ambientPulseGain +
-        this.stormFlashIntensity * 0.45;
-      this.keyLight.intensity = this.baseKeyIntensity + this.stormFlashIntensity * 1.4;
-    }
+    this.hemiLight.intensity =
+      this.baseAmbientIntensity * this.ambientMultiplier * ambientPulseGain +
+      this.stormFlashIntensity * 0.45;
+    this.keyLight.intensity = this.baseKeyIntensity + this.stormFlashIntensity * 1.4;
     this.skyMaterial.uniforms.uFlash.value = this.stormFlashIntensity;
     this.skyDome.position.copy(this.camera.position);
 

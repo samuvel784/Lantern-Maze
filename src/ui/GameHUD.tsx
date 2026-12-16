@@ -44,6 +44,7 @@ import type { VoiceStatusSnapshot } from '../communication/WebRTCManager.ts';
 import { PLAYER_COLORS } from '../game/GameConfig.ts';
 import type { SwitchPromptInfo } from '../game/GameEngine.ts';
 import type { CustomHudLayout, TouchControlsMode } from '../storage/SettingsStorage.ts';
+import { mazeOrderLabel } from '../utils/mazeLabel.ts';
 import { QuickCalloutWheel } from './QuickCalloutWheel.tsx';
 import { EmoteButton } from './EmoteButton.tsx';
 import type { EmoteKind } from '../../shared/characters.ts';
@@ -799,7 +800,7 @@ export function GameHUD({
         <div className="pointer-events-auto max-w-[36vw] sm:max-w-none rounded-xl border border-white/10 bg-[#0e1014]/88 px-2 py-1 sm:px-3.5 sm:py-2">
           <div className="flex items-center gap-1 sm:gap-2 text-[10px] sm:text-xs text-[#d4a037]">
             <span className="font-mono-tabular font-semibold">
-              #{String(maze.order).padStart(2, '0')}
+              {mazeOrderLabel(maze)}
             </span>
             <span className="font-semibold max-w-[82px] sm:max-w-[200px] truncate text-[#f2ece1]">
               {maze.name}

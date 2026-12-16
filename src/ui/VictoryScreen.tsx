@@ -18,6 +18,7 @@ import { VictoryParticles } from './VictoryParticles.tsx';
 import { ResultCardModal } from './ResultCardModal.tsx';
 import { RecapMap } from './RecapMap.tsx';
 import { shareGameLink } from '../utils/invite.ts';
+import { mazeRunLabel } from '../utils/mazeLabel.ts';
 
 interface VictoryScreenProps {
   maze: MazeSummary;
@@ -158,7 +159,7 @@ export function VictoryScreen({
             </div>
             <div className="min-w-0">
               <p className="truncate text-[10px] font-medium text-[#d4a037] sm:text-xs">
-                Exit Reached · Level {String(maze.order).padStart(2, '0')} · {maze.name}
+                Exit Reached · {mazeRunLabel(maze)} · {maze.name}
               </p>
               <h1 className="font-display text-lg font-bold leading-tight text-[#f2ece1] sm:text-2xl">
                 Maze Conquered
