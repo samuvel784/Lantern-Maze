@@ -733,18 +733,26 @@ export function GameHUD({
     <div className="safe-area-hud pointer-events-none absolute inset-0 z-20 flex flex-col justify-between select-none">
       {royale && !isSolo && <RoyaleBanner players={players} deadlineAt={royaleDeadlineAt} />}
       {gateCountdown !== null && (
-        <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-1">
-          <span
-            key={gateCountdown}
-            className="royale-pop font-display text-7xl font-black text-[#f4c55b] drop-shadow-[0_0_24px_rgba(244,197,91,0.55)] sm:text-8xl"
+        <>
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-40 flex justify-center px-3"
+            style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
           >
-            {gateCountdown}
-          </span>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#c6c1b8]">
-            The great gate is opening
-          </span>
+            <div className="flex items-center gap-2 rounded-lg border border-[#d4a037]/35 bg-[#0e1014]/82 px-2.5 py-1 shadow-lg backdrop-blur-[2px]">
+              <span
+                key={gateCountdown}
+                className="royale-pop font-display text-xl font-black leading-none text-[#f4c55b] drop-shadow-[0_0_10px_rgba(244,197,91,0.45)] sm:text-2xl"
+              >
+                {gateCountdown}
+              </span>
+              <span className="text-[9px] font-semibold uppercase leading-tight tracking-[0.2em] text-[#c6c1b8] sm:text-[10px]">
+                Gate opens in
+              </span>
+            </div>
+          </div>
           {showCoachHints && (
-            <div className="mx-4 mt-2 max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center">
+            <div className="mx-4 max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
               {touchActive ? (
                 <>
                   Roam the starting plaza now - the gate stays closed until 0. Use the
@@ -764,8 +772,9 @@ export function GameHUD({
                 </>
               )}
             </div>
+            </div>
           )}
-        </div>
+        </>
       )}
       {!isSolo && players.length > 1 && localMatchPlayer?.reachedExit && onToggleSpectate && (
         <div className="pointer-events-auto absolute right-2 top-1/2 z-30 flex w-36 -translate-y-1/2 flex-col gap-1 rounded-xl border border-[#d4a037]/40 bg-[#0e1014]/92 p-2 text-center shadow-lg">
