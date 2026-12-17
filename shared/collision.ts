@@ -141,6 +141,74 @@ export function isInExitAlcove(maze: MazeDefinition, gx: number, gz: number): bo
 }
 
 /**
+ * Free-roam victory plaza outside the exit archway. It mirrors the lobby
+ * plaza rules (same width/depth envelope) and sits entirely south of the maze
+ * south wall, so it never overlaps maze wall tiles.
+ */
+export interface ExitPlazaBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  width: number;
+  depth: number;
+  centerX: number;
+  centerZ: number;
+  /** Maze-side edge of the plaza (the south wall line). */
+  mazeSideZ: number;
+}
+
+export const EXIT_PLAZA_MIN_WIDTH = 28;
+export const EXIT_PLAZA_MAX_WIDTH = 40;
+export const EXIT_PLAZA_MIN_DEPTH = 16;
+export const EXIT_PLAZA_MAX_DEPTH = 24;
+
+/** Deterministic plaza rectangle centred on the maze exit gate, extending south. */
+export function getExitPlazaBounds(maze: MazeDefinition): ExitPlazaBounds {
+  const cs = maze.cellSize;
+  const gate = gridToWorld(maze, maze.exitGate, 0);
+  const gridW = maze.width * cs;
+  const halfH = (maze.height * cs) / 2;
+  const width = Math.max(
+    EXIT_PLAZA_MIN_WIDTH,
+    Math.min(EXIT_PLAZA_MAX_WIDTH, gridW * 0.72),
+  );
+  const depth = Math.max(
+    EXIT_PLAZA_MIN_DEPTH,
+    Math.min(EXIT_PLAZA_MAX_DEPTH, gridW * 0.42),
+  );
+  const minZ = halfH;
+  const maxZ = minZ + depth;
+  const minX = gate.x - width / 2;
+  return {
+    minX,
+    maxX: minX + width,
+    minZ,
+    maxZ,
+    width,
+    depth,
+    centerX: gate.x,
+    centerZ: (minZ + maxZ) / 2,
+    mazeSideZ: minZ,
+  };
+}
+
+export function isInsideExitPlaza(
+  maze: MazeDefinition,
+  x: number,
+  z: number,
+  padding = 0,
+): boolean {
+  const plaza = getExitPlazaBounds(maze);
+  return (
+    x >= plaza.minX - padding &&
+    x <= plaza.maxX + padding &&
+    z >= plaza.minZ - padding &&
+    z <= plaza.maxZ + padding
+  );
+}
+
+/**
  * Returns true if (gx, gz) is a solid wall tile.
  * Entrances and exits are open unless listed in closedGateCoords (e.g. sealed Relic Hunt gate).
  */
@@ -186,6 +254,54 @@ export function resolveMazeCollision(
   let x = targetX;
   let z = targetZ;
   let collided = false;
+
+  // South of the maze's south wall line, movement lives in the large exit
+  // plaza rectangle. No maze wall tiles exist there, only the open gate mouth
+  // (which still respects a sealed relic-exit gate on the maze side).
+  const exitPlaza = getExitPlazaBounds(maze);
+  if (z >= exitPlaza.minZ) {
+    const plazaMinX = exitPlaza.minX + radius;
+    const plazaMaxX = exitPlaza.maxX - radius;
+    const plazaMinZ = exitPlaza.minZ + radius;
+    const plazaMaxZ = exitPlaza.maxZ - radius;
+    if (x < plazaMinX) {
+      x = plazaMinX;
+      collided = true;
+    } else if (x > plazaMaxX) {
+      x = plazaMaxX;
+      collided = true;
+    }
+    if (z < plazaMinZ) {
+      z = plazaMinZ;
+      collided = true;
+    } else if (z > plazaMaxZ) {
+      z = plazaMaxZ;
+      collided = true;
+    }
+
+    const exitGate = maze.exitGate;
+    if (exitGate && closedGateCoords?.has(`${exitGate.x},${exitGate.z}`)) {
+      const gateWorld = gridToWorld(maze, exitGate, 0);
+      const tileMinX = gateWorld.x - cs / 2;
+      const tileMaxX = gateWorld.x + cs / 2;
+      const closestX = Math.max(tileMinX, Math.min(x, tileMaxX));
+      const dx = x - closestX;
+      const dz = z - exitPlaza.minZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < radius * radius) {
+        collided = true;
+        const dist = Math.sqrt(distSq);
+        if (dist > 1e-6) {
+          const overlap = radius - dist;
+          x += (dx / dist) * overlap;
+          z += (dz / dist) * overlap;
+        } else {
+          z = exitPlaza.minZ + radius;
+        }
+      }
+    }
+    return { x, z, collided };
+  }
 
   // Hard outer safety bounds enclosing courtyard (-2..height+1)
   const minX = -halfW + radius;
@@ -450,6 +566,8 @@ export function countWallObstructions(
     const t = i / steps;
     const sx = ax + dx * t;
     const sz = az + dz * t;
+    // The open exit plaza is an exterior walkable rectangle, not maze walls.
+    if (isInsideExitPlaza(maze, sx, sz)) continue;
     const tile = worldToGrid(maze, sx, sz);
     if (isWallTile(maze, tile.x, tile.z)) {
       hitWalls.add(`${tile.x},${tile.z}`);

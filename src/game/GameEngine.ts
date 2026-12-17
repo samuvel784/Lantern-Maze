@@ -7,6 +7,7 @@ import {
   isAtExit,
   isInExitAlcove,
   isInStartingCourtyard,
+  isInsideExitPlaza,
   resolveLobbyCollision,
   worldToGrid,
 } from '../../shared/collision.ts';
@@ -2998,8 +2999,6 @@ export class GameEngine {
                 timeMs: finalMs,
               },
             ]);
-            this.mazeRenderer?.startCelebration();
-            this.audio.playVictoryTheme();
             this.callbacks.onSoloVictory(finalMs, {
               elapsedMs: finalMs,
               medal,
@@ -3238,6 +3237,9 @@ export class GameEngine {
 
   private resolveFloorSurface(maze: MazeDefinition, x: number, z: number): SurfaceType {
     const tile = worldToGrid(maze, x, z);
+    if (isInsideExitPlaza(maze, x, z)) {
+      return 'sanctuary_marble';
+    }
     if (isInStartingCourtyard(maze, tile.x, tile.z)) {
       return 'courtyard_cobble';
     }

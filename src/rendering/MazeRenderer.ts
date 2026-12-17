@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { CastleGate } from './CastleGate.ts';
-import { gridToWorld, worldToGrid, getLobbyPlazaBounds } from '../../shared/collision.ts';
+import {
+  gridToWorld,
+  worldToGrid,
+  getLobbyPlazaBounds,
+  getExitPlazaBounds,
+  type LobbyPlazaBounds,
+  type ExitPlazaBounds,
+} from '../../shared/collision.ts';
 import {
   getGatesForRendering,
   getRelicsForRendering,
@@ -189,12 +196,25 @@ export class MazeRenderer {
     const halfW = gridW / 2;
     const halfH = gridH / 2;
 
-    // 1. Ground spanning the maze, lobby plaza and the ambient scenery ring
-    const plaza = getLobbyPlazaBounds(maze);
-    const floorMinX = Math.min(-halfW - 3 * cs, plaza.minX - cs * 8);
-    const floorMaxX = Math.max(halfW + 3 * cs, plaza.maxX + cs * 8);
-    const floorMinZ = Math.min(-halfH - 2 * cs, plaza.minZ - cs * 7);
-    const floorMaxZ = Math.max(halfH + 6 * cs, plaza.maxZ + cs * 8);
+    // 1. Ground spanning the maze, both plazas and the ambient scenery ring
+    const lobbyPlaza = getLobbyPlazaBounds(maze);
+    const exitPlaza = getExitPlazaBounds(maze);
+    const floorMinX = Math.min(
+      -halfW - 3 * cs,
+      lobbyPlaza.minX - cs * 8,
+      exitPlaza.minX - cs * 8,
+    );
+    const floorMaxX = Math.max(
+      halfW + 3 * cs,
+      lobbyPlaza.maxX + cs * 8,
+      exitPlaza.maxX + cs * 8,
+    );
+    const floorMinZ = Math.min(-halfH - 2 * cs, lobbyPlaza.minZ - cs * 7);
+    const floorMaxZ = Math.max(
+      halfH + 6 * cs,
+      lobbyPlaza.maxZ + cs * 8,
+      exitPlaza.maxZ + cs * 8,
+    );
     const floorGeo = new THREE.PlaneGeometry(floorMaxX - floorMinX, floorMaxZ - floorMinZ);
     floorGeo.rotateX(-Math.PI / 2);
     this.geometries.push(floorGeo);
@@ -286,9 +306,9 @@ export class MazeRenderer {
     // 4. Non-blocking instanced theme props on wall tops / corners
     this.buildThemeDecorativeProps(maze, wallCoords, materials, quality);
 
-    // 5. Open Starting Courtyard, Open Entrance Archway, Open Exit Alcove & Archway
+    // 5. Free-roam Lobby Plaza, Open Entrance Archway, Exit Plaza & Archway
     this.buildStartingCourtyard(maze, materials);
-    this.buildExitAlcove(maze, materials);
+    this.buildExitPlaza(maze, materials);
     this.buildStartingGate(maze, materials);
     this.buildStartBoard(maze, materials);
     this.buildCastleGate(maze, materials);
@@ -393,7 +413,20 @@ export class MazeRenderer {
 
   private buildStartingCourtyard(maze: MazeDefinition, materials: LabyrinthMaterials): void {
     // Large free-roam lobby plaza in front of the start gate.
-    const plaza = getLobbyPlazaBounds(maze);
+    this.buildPlaza(getLobbyPlazaBounds(maze), materials, 'minZ');
+  }
+
+  private buildExitPlaza(maze: MazeDefinition, materials: LabyrinthMaterials): void {
+    // Mirrored free-roam victory plaza outside the exit gate, opening toward
+    // the maze on its north edge and walled on the other three sides.
+    this.buildPlaza(getExitPlazaBounds(maze), materials, 'maxZ');
+  }
+
+  private buildPlaza(
+    plaza: LobbyPlazaBounds | ExitPlazaBounds,
+    materials: LabyrinthMaterials,
+    farWallSide: 'minZ' | 'maxZ',
+  ): void {
     const { centerX, centerZ, width, depth, minX, maxX, minZ, maxZ } = plaza;
 
     const patioGeo = new THREE.PlaneGeometry(width, depth);
@@ -426,14 +459,17 @@ export class MazeRenderer {
     };
     addWall(wallT, depth + wallT * 2, minX - wallT / 2, centerZ);
     addWall(wallT, depth + wallT * 2, maxX + wallT / 2, centerZ);
-    addWall(width + wallT * 2, wallT, centerX, minZ - wallT / 2);
+    const farWallZ = farWallSide === 'minZ' ? minZ - wallT / 2 : maxZ + wallT / 2;
+    addWall(width + wallT * 2, wallT, centerX, farWallZ);
 
     // Corner lamp posts with warm glowing orbs (instanced, no extra lights).
+    const farCornerZ = farWallSide === 'minZ' ? minZ - wallT / 2 : maxZ + wallT / 2;
+    const gateCornerZ = farWallSide === 'minZ' ? maxZ : minZ;
     const cornerPositions: [number, number][] = [
-      [minX - wallT / 2, minZ - wallT / 2],
-      [maxX + wallT / 2, minZ - wallT / 2],
-      [minX - wallT / 2, maxZ],
-      [maxX + wallT / 2, maxZ],
+      [minX - wallT / 2, farCornerZ],
+      [maxX + wallT / 2, farCornerZ],
+      [minX - wallT / 2, gateCornerZ],
+      [maxX + wallT / 2, gateCornerZ],
     ];
     const postGeo = new THREE.CylinderGeometry(0.14, 0.2, 2.2, 8);
     this.geometries.push(postGeo);
@@ -466,25 +502,6 @@ export class MazeRenderer {
     posts.castShadow = false;
     orbs.castShadow = false;
     this.group.add(posts, orbs);
-  }
-
-  private buildExitAlcove(maze: MazeDefinition, materials: LabyrinthMaterials): void {
-    const cs = maze.cellSize;
-    const gateWorld = gridToWorld(maze, maze.exitGate, 0);
-    const alcoveW = cs * 4;
-    const alcoveD = cs * 3;
-    const cx = gateWorld.x;
-    const cz = gateWorld.z + cs * 1.5;
-
-    const floorGeo = new THREE.PlaneGeometry(alcoveW, alcoveD);
-    floorGeo.rotateX(-Math.PI / 2);
-    this.geometries.push(floorGeo);
-
-    const floor = new THREE.Mesh(floorGeo, materials.floorStone);
-    floor.position.set(cx, 0.005, cz);
-    floor.receiveShadow = true;
-
-    this.group.add(floor);
   }
 
   /**
@@ -715,12 +732,15 @@ export class MazeRenderer {
 
   private buildExitResultsBoard(maze: MazeDefinition, materials: LabyrinthMaterials): void {
     const cs = maze.cellSize;
-    const halfH = (maze.height * cs) / 2;
+    const exitPlaza = getExitPlazaBounds(maze);
     const gateWorld = gridToWorld(maze, maze.exitGate, 0);
 
-    // Outdoor board stands on the right side of the exterior exit plaza facing back toward the exit archway
+    // Outdoor board stands inside the exit plaza, off the gate corridor and
+    // facing back toward the exit archway.
+    const boardX = gateWorld.x + Math.min(exitPlaza.width * 0.28, cs * 2.6);
+    const boardZ = exitPlaza.minZ + Math.min(exitPlaza.depth * 0.34, cs * 2.4);
     const boardGroup = new THREE.Group();
-    boardGroup.position.set(gateWorld.x + cs * 0.92, 0, halfH + cs * 1.48);
+    boardGroup.position.set(boardX, 0, boardZ);
     boardGroup.rotation.y = Math.PI - 0.36;
 
     const postGeo = new THREE.CylinderGeometry(0.085, 0.1, 2.75, 10);
@@ -969,14 +989,18 @@ export class MazeRenderer {
   }
 
   private spawnCelebrationBurst(): void {
-    const cs = this.maze.cellSize;
-    const halfH = (this.maze.height * cs) / 2;
-    const gateWorld = gridToWorld(this.maze, this.maze.exitGate, 0);
+    const exitPlaza = getExitPlazaBounds(this.maze);
     const burstColors = [0xf4c55b, 0x4ad295, 0x38bdf8, 0xfb923c, 0xf472b6];
 
-    const originX = gateWorld.x + (Math.random() - 0.5) * cs * 2.2;
-    const originY = 2.8 + Math.random() * 1.8;
-    const originZ = halfH + cs * (0.8 + Math.random() * 0.9);
+    // Spread fireworks across the exit plaza so the whole celebration area
+    // lights up instead of only the strip immediately outside the gate.
+    const margin = Math.min(2.2, exitPlaza.width * 0.14);
+    const originX =
+      exitPlaza.centerX + (Math.random() - 0.5) * Math.max(0, exitPlaza.width - margin * 2);
+    const originY = 3.2 + Math.random() * 2.4;
+    const originZ =
+      exitPlaza.minZ +
+      exitPlaza.depth * (0.18 + Math.random() * 0.62);
 
     let spawned = 0;
     for (let i = 0; i < this.celebrationSparks.length && spawned < 32; i++) {

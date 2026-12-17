@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { getLobbyPlazaBounds, isInsideLobbyPlaza } from '../../shared/collision.ts';
+import {
+  EXIT_PLAZA_MAX_DEPTH,
+  getLobbyPlazaBounds,
+  isInsideLobbyPlaza,
+} from '../../shared/collision.ts';
 import type {
   GraphicsQuality,
   MaterialThemeId,
@@ -117,7 +121,9 @@ function resolveTints(
  * Deterministic scenery layout (seeded only from the maze's stable public
  * fields: id, dimensions, theme and atmosphere). It never reads the maze
  * layout, relics or gates, and every prop/mote base point sits outside the
- * walkable maze and lobby plaza so hidden locations can never be highlighted.
+ * walkable maze and lobby plaza (and beyond the deepest possible exit-plaza
+ * envelope on the south side, without reading the hidden exit gate) so hidden
+ * locations can never be highlighted.
  */
 export function generateAmbientSceneryLayout(
   maze: MazeDefinition,
@@ -167,9 +173,10 @@ export function generateAmbientSceneryLayout(
         x = halfW + cs * (2.3 + rand() * 4.8);
         z = -halfH - cs * (0.4 + rand() * (maze.height + 2.2));
       } else {
-        // Rear of the maze, away from the exit sanctuary alcove centre line
+        // Rear of the maze, starting beyond the deepest possible exit-plaza
+        // envelope so no placement can depend on the hidden exit gate.
         x = -(halfW + cs * 2) + rand() * (gridW + cs * 4);
-        z = halfH + cs * (2.4 + rand() * 4.8);
+        z = halfH + EXIT_PLAZA_MAX_DEPTH + cs * (0.9 + rand() * 4.8);
       }
       // Never decorate inside the lobby plaza or right beside the gate corridor.
       if (isInsideLobbyPlaza(maze, x, z, cs * 0.9)) continue;

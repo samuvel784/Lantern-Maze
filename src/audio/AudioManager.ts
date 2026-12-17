@@ -42,17 +42,85 @@ export interface SpatialAttenuation {
 /** Music mood for the current screen. */
 export type MusicScene = 'lobby' | 'match' | 'royale' | 'victory';
 
-/** Same-origin looped background track used only on the lobby and victory screens. */
-export const MUSIC_TRACK_URL = '/audio/the-perimeter-breach.mp3';
+/** Same-origin looped lobby track. Kept as the legacy named export for callers/tests. */
+export const LOBBY_MUSIC_URL = '/audio/the-perimeter-breach.mp3';
+/** Same-origin looped victory track played once the last player escapes. */
+export const VICTORY_MUSIC_URL = '/audio/victory.mp3';
+export const MUSIC_TRACK_URL = LOBBY_MUSIC_URL;
 
-/** Lobby and victory use the dedicated MP3; maze runs and Royale keep the generated score. */
-export function isMusicTrackScene(scene: MusicScene): boolean {
-  return scene === 'lobby' || scene === 'victory';
+/** Lobby and victory use dedicated MP3s; maze runs and Royale keep the generated score. */
+export function getMusicTrackUrl(scene: MusicScene): string | null {
+  if (scene === 'lobby') return LOBBY_MUSIC_URL;
+  if (scene === 'victory') return VICTORY_MUSIC_URL;
+  return null;
 }
 
-/** In-maze runs and Royale use the generated pad score instead of the MP3 track. */
+export function isMusicTrackScene(scene: MusicScene): boolean {
+  return getMusicTrackUrl(scene) !== null;
+}
+
+/** In-maze runs and Royale use the generated pad score instead of an MP3 track. */
 export function isGeneratedScoreScene(scene: MusicScene): boolean {
   return !isMusicTrackScene(scene);
+}
+
+/** Length of the one-shot celebratory fireworks sound show (visuals keep going). */
+export const FIREWORKS_SOUND_DURATION_MS = 3000;
+
+export type FireworksCueKind = 'launch' | 'boom' | 'crackle';
+
+export interface FireworksSoundCue {
+  kind: FireworksCueKind;
+  /** Offset from show start, in milliseconds. */
+  startMs: number;
+  /** Total cue length in milliseconds; startMs + durationMs must stay within the 3 s window. */
+  durationMs: number;
+  /** Relative level, pitch/rate multiplier and stereo spread. */
+  gain: number;
+  pitch: number;
+  pan: number;
+}
+
+/**
+ * Deterministic three-second fireworks show: rising launches followed by low
+ * booms and crackling tails. Every cue ends inside FIREWORKS_SOUND_DURATION_MS.
+ */
+export const FIREWORKS_SOUND_SCHEDULE: readonly FireworksSoundCue[] = Object.freeze([
+  { kind: 'launch', startMs: 0, durationMs: 380, gain: 0.16, pitch: 0.92, pan: -0.45 },
+  { kind: 'boom', startMs: 250, durationMs: 880, gain: 0.3, pitch: 0.95, pan: -0.45 },
+  { kind: 'crackle', startMs: 470, durationMs: 720, gain: 0.15, pitch: 1.05, pan: -0.4 },
+  { kind: 'launch', startMs: 560, durationMs: 400, gain: 0.15, pitch: 1.08, pan: 0.4 },
+  { kind: 'boom', startMs: 830, durationMs: 900, gain: 0.28, pitch: 1.08, pan: 0.4 },
+  { kind: 'crackle', startMs: 1040, durationMs: 680, gain: 0.14, pitch: 0.92, pan: 0.35 },
+  { kind: 'launch', startMs: 1160, durationMs: 420, gain: 0.16, pitch: 1.0, pan: -0.12 },
+  { kind: 'boom', startMs: 1440, durationMs: 980, gain: 0.32, pitch: 0.9, pan: -0.1 },
+  { kind: 'crackle', startMs: 1680, durationMs: 760, gain: 0.16, pitch: 1.12, pan: -0.08 },
+  { kind: 'launch', startMs: 1750, durationMs: 360, gain: 0.14, pitch: 1.15, pan: 0.28 },
+  { kind: 'boom', startMs: 2000, durationMs: 920, gain: 0.29, pitch: 1.04, pan: 0.26 },
+  { kind: 'crackle', startMs: 2190, durationMs: 640, gain: 0.15, pitch: 0.98, pan: 0.22 },
+  { kind: 'launch', startMs: 2220, durationMs: 340, gain: 0.13, pitch: 0.98, pan: -0.2 },
+  { kind: 'boom', startMs: 2440, durationMs: 560, gain: 0.27, pitch: 0.86, pan: -0.22 },
+]);
+
+/** Latest sample end of a fireworks schedule (3000 ms for the bundled show). */
+export function getFireworksSoundWindowMs(
+  schedule: readonly FireworksSoundCue[] = FIREWORKS_SOUND_SCHEDULE,
+): number {
+  return schedule.reduce((max, cue) => Math.max(max, cue.startMs + cue.durationMs), 0);
+}
+
+interface MusicTrackPlayer {
+  el: HTMLAudioElement;
+  source: MediaElementAudioSourceNode | null;
+  gain: GainNode | null;
+  usesElementVolume: boolean;
+}
+
+type MusicTrackKey = 'lobby' | 'victory';
+
+function musicTrackKeyFor(scene: MusicScene): MusicTrackKey | null {
+  if (scene === 'lobby' || scene === 'victory') return scene;
+  return null;
 }
 
 export interface MovementAudioState {
@@ -179,13 +247,9 @@ export class AudioManager {
   private musicTimerId: number | null = null;
   private musicStepIdx = 0;
   private musicScene: MusicScene = 'lobby';
-  // Lobby / victory background track (same-origin MP3, routed through musicGain).
-  private trackEl: HTMLAudioElement | null = null;
-  private trackSource: MediaElementAudioSourceNode | null = null;
-  private trackGain: GainNode | null = null;
-  private trackUsesElementVolume = false;
+  // Lobby / victory background tracks (separate same-origin MP3s, routed through musicGain).
+  private readonly musicTracks = new Map<MusicTrackKey, MusicTrackPlayer>();
   private trackUnlocked = false;
-  private readonly musicTrackUrl = MUSIC_TRACK_URL;
   private localCharacterId: CharacterId = 'explorer';
   private lastHoverAtMs = 0;
 
@@ -222,6 +286,11 @@ export class AudioManager {
   private uiSoundsEnabled = true;
   private muted = false;
   private torchLit = true;
+
+  // One-shot 3-second fireworks show (separate gain bus under sfxGain).
+  private fireworksGain: GainNode | null = null;
+  private fireworksSources: AudioScheduledSourceNode[] = [];
+  private fireworksCleanupTimer: number | null = null;
 
   private lastBumpAt = 0;
   private lastBeaconAt = 0;
@@ -499,8 +568,9 @@ export class AudioManager {
     if (this.ctx && this.stoneSurfaceBuffers.length === 0) {
       this.buildNoiseAndFootstepBuffers(this.ctx);
     }
-    // Kick off the lobby/victory track download during the loading screen.
-    this.ensureMusicTrack();
+    // Kick off both lobby and victory track downloads during the loading screen.
+    this.ensureMusicTrack('lobby');
+    this.ensureMusicTrack('victory');
     return {
       supported: true,
       buffersPrepared: this.stoneSurfaceBuffers.length,
@@ -726,68 +796,68 @@ export class AudioManager {
       0.08,
     );
     this.sfxGain.gain.setTargetAtTime(this.sfxVol, now, 0.04);
-    if (this.trackUsesElementVolume && this.trackEl) {
-      const effectiveTrack = this.muted
-        ? 0
-        : Math.max(0, Math.min(1, this.masterVol * this.musicVol * 0.68));
-      this.trackEl.volume = effectiveTrack;
+    const effectiveTrack = this.muted
+      ? 0
+      : Math.max(0, Math.min(1, this.masterVol * this.musicVol * 0.68));
+    for (const player of this.musicTracks.values()) {
+      if (player.usesElementVolume) {
+        player.el.volume = effectiveTrack;
+      }
     }
-  }
-
-  /** True while the lobby/victory MP3 should be sounding (maze runs use the synth score). */
-  private shouldPlayMusicTrack(): boolean {
-    return isMusicTrackScene(this.musicScene);
   }
 
   /**
-   * Creates (once) the looped lobby/victory music element. Routing through a
-   * MediaElementSource lets the existing Music Volume slider and mute switch
+   * Creates (once per track) a looped lobby/victory music element. Routing
+   * through a MediaElementSource lets the Music Volume slider and mute switch
    * control it; falls back to element volume when Web Audio routing fails.
    */
-  private ensureMusicTrack(): HTMLAudioElement | null {
+  private ensureMusicTrack(key: MusicTrackKey): HTMLAudioElement | null {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
-    let el = this.trackEl;
-    if (!el) {
-      el = new Audio(this.musicTrackUrl);
+    const url = getMusicTrackUrl(key);
+    if (!url) return null;
+    let player = this.musicTracks.get(key);
+    if (!player) {
+      const el = new Audio(url);
       el.loop = true;
       el.preload = 'auto';
-      this.trackEl = el;
+      player = { el, source: null, gain: null, usesElementVolume: false };
+      this.musicTracks.set(key, player);
     }
 
-    if (!this.trackSource && this.ctx && this.musicGain) {
+    if (!player.source && this.ctx && this.musicGain) {
       try {
-        const source = this.ctx.createMediaElementSource(el);
+        const source = this.ctx.createMediaElementSource(player.el);
         const gain = this.ctx.createGain();
         // Compensate for the synth music bus attenuation so the track sits at a
         // comfortable level under the Music Volume slider.
         gain.gain.value = 1.5;
         source.connect(gain);
         gain.connect(this.musicGain);
-        this.trackSource = source;
-        this.trackGain = gain;
-        this.trackUsesElementVolume = false;
+        player.source = source;
+        player.gain = gain;
+        player.usesElementVolume = false;
       } catch {
-        this.trackUsesElementVolume = true;
+        player.usesElementVolume = true;
       }
     }
-    if (this.trackUsesElementVolume) {
-      el.volume = this.muted
+    if (player.usesElementVolume) {
+      player.el.volume = this.muted
         ? 0
         : Math.max(0, Math.min(1, this.masterVol * this.musicVol * 0.68));
     }
-    return el;
+    return player.el;
   }
 
   private syncMusicTrack(): void {
     if (typeof window === 'undefined') return;
-    const shouldPlay = this.trackUnlocked && this.shouldPlayMusicTrack();
-    if (!shouldPlay) {
-      if (this.trackEl && !this.trackEl.paused) {
-        this.trackEl.pause();
+    const activeKey = this.trackUnlocked ? musicTrackKeyFor(this.musicScene) : null;
+    for (const [key, player] of this.musicTracks) {
+      if (key !== activeKey) {
+        if (!player.el.paused) player.el.pause();
       }
-      return;
     }
-    const el = this.ensureMusicTrack();
+    if (!activeKey) return;
+    const el = this.ensureMusicTrack(activeKey);
     if (!el) return;
     if (el.paused) {
       const playResult = el.play() as unknown as Promise<void> | undefined;
@@ -920,25 +990,30 @@ export class AudioManager {
     }, 2800);
   }
 
-  /** Switches the score between lobby/victory (MP3 track) and maze runs (generated pads). */
+  /** Switches the score between lobby/victory (MP3 tracks) and maze runs (generated pads). */
   setMusicScene(scene: MusicScene): void {
     if (this.musicScene === scene) return;
-    const previous = this.musicScene;
     this.musicScene = scene;
     this.musicStepIdx = 0;
-    if (scene === 'victory' && previous !== 'victory' && this.trackEl) {
-      try {
-        this.trackEl.currentTime = 0;
-      } catch {
-        // Element may not have loaded metadata yet; it will play from the start.
+    const activeKey = musicTrackKeyFor(scene);
+    for (const [key, player] of this.musicTracks) {
+      if (key !== activeKey) {
+        if (!player.el.paused) player.el.pause();
+        try {
+          player.el.currentTime = 0;
+        } catch {
+          // Ignore reset failures on not-yet-loaded audio.
+        }
       }
     }
-    if (!isMusicTrackScene(this.musicScene) && this.trackEl) {
-      this.trackEl.pause();
-      try {
-        this.trackEl.currentTime = 0;
-      } catch {
-        // Ignore reset failures on not-yet-loaded audio.
+    if (scene === 'victory') {
+      const victoryPlayer = this.musicTracks.get('victory');
+      if (victoryPlayer) {
+        try {
+          victoryPlayer.el.currentTime = 0;
+        } catch {
+          // Element may not have loaded metadata yet; it will play from the start.
+        }
       }
     }
     this.syncMusicTrack();
@@ -1627,6 +1702,145 @@ export class AudioManager {
     });
   }
 
+  /**
+   * Plays the one-shot celebratory fireworks sound show. Every cue is scheduled
+   * inside FIREWORKS_SOUND_DURATION_MS; visual fireworks continue silently
+   * afterward. Safe to call repeatedly (previous show is cancelled first).
+   */
+  playFireworksShow(): void {
+    this.stopFireworksShow();
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    if (this.masterVol <= 0.001 || this.sfxVol <= 0.001) return;
+    const now = ctx.currentTime;
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(1, now);
+    bus.connect(this.sfxGain);
+    this.fireworksGain = bus;
+
+    if (!this.brownNoiseBuffer) {
+      this.buildNoiseAndFootstepBuffers(ctx);
+    }
+
+    const track = (node: AudioScheduledSourceNode) => {
+      this.fireworksSources.push(node);
+    };
+
+    for (const cue of FIREWORKS_SOUND_SCHEDULE) {
+      const at = now + cue.startMs / 1000;
+      const dur = cue.durationMs / 1000;
+      const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      if (pan) pan.pan.setValueAtTime(Math.max(-1, Math.min(1, cue.pan)), at);
+      const output: AudioNode = pan ?? bus;
+      if (pan) {
+        pan.connect(bus);
+      }
+
+      if (cue.kind === 'launch') {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520 * cue.pitch, at);
+        osc.frequency.exponentialRampToValueAtTime(1650 * cue.pitch, at + dur * 0.85);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.linearRampToValueAtTime(cue.gain, at + dur * 0.25);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+        osc.connect(gain);
+        gain.connect(output);
+        osc.start(at);
+        osc.stop(at + dur + 0.01);
+        track(osc);
+      } else if (cue.kind === 'boom') {
+        const thump = ctx.createOscillator();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(190 * cue.pitch, at);
+        thump.frequency.exponentialRampToValueAtTime(42 * cue.pitch, at + dur * 0.55);
+        const thumpGain = ctx.createGain();
+        thumpGain.gain.setValueAtTime(0.0001, at);
+        thumpGain.gain.linearRampToValueAtTime(cue.gain * 0.9, at + 0.018);
+        thumpGain.gain.exponentialRampToValueAtTime(0.0001, at + dur * 0.75);
+        thump.connect(thumpGain);
+        thumpGain.connect(output);
+        thump.start(at);
+        thump.stop(at + dur + 0.01);
+        track(thump);
+
+        if (this.brownNoiseBuffer) {
+          const noise = ctx.createBufferSource();
+          noise.buffer = this.brownNoiseBuffer;
+          noise.playbackRate.value = 1.4 * cue.pitch;
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(2400 * cue.pitch, at);
+          lp.frequency.exponentialRampToValueAtTime(320, at + dur * 0.8);
+          const noiseGain = ctx.createGain();
+          noiseGain.gain.setValueAtTime(0.0001, at);
+          noiseGain.gain.linearRampToValueAtTime(cue.gain, at + 0.03);
+          noiseGain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+          noise.connect(lp);
+          lp.connect(noiseGain);
+          noiseGain.connect(output);
+          noise.start(at);
+          noise.stop(at + dur + 0.01);
+          track(noise);
+        }
+      } else {
+        // crackle: shimmering filtered noise tail
+        if (this.brownNoiseBuffer) {
+          const noise = ctx.createBufferSource();
+          noise.buffer = this.brownNoiseBuffer;
+          noise.playbackRate.value = 2.6 * cue.pitch;
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.setValueAtTime(1400, at);
+          const crackleGain = ctx.createGain();
+          crackleGain.gain.setValueAtTime(0.0001, at);
+          crackleGain.gain.linearRampToValueAtTime(cue.gain, at + 0.05);
+          crackleGain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+          noise.connect(hp);
+          hp.connect(crackleGain);
+          crackleGain.connect(output);
+          noise.start(at);
+          noise.stop(at + dur + 0.01);
+          track(noise);
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      this.fireworksCleanupTimer = window.setTimeout(() => {
+        this.stopFireworksShow();
+      }, FIREWORKS_SOUND_DURATION_MS);
+    }
+  }
+
+  /** Cancels the fireworks show early (leaving results, rematch, dispose). */
+  stopFireworksShow(): void {
+    if (this.fireworksCleanupTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.fireworksCleanupTimer);
+    }
+    this.fireworksCleanupTimer = null;
+    for (const source of this.fireworksSources) {
+      try {
+        source.stop();
+      } catch {
+        // Already stopped or never started.
+      }
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+    }
+    this.fireworksSources = [];
+    try {
+      this.fireworksGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    this.fireworksGain = null;
+  }
+
   /** Full victory theme (~4.5 s): a rising brass-like melody over a warm closing chord. */
   playVictoryTheme(): void {
     const ctx = this.ensureContext();
@@ -2180,15 +2394,16 @@ export class AudioManager {
       this.flameSource?.stop();
       this.flameLfoOsc?.stop();
       try {
-        this.trackEl?.pause();
-        this.trackSource?.disconnect();
-        this.trackGain?.disconnect();
+        this.stopFireworksShow();
+        for (const player of this.musicTracks.values()) {
+          player.el.pause();
+          player.source?.disconnect();
+          player.gain?.disconnect();
+        }
       } catch {
         // Ignore music track teardown errors
       }
-      this.trackEl = null;
-      this.trackSource = null;
-      this.trackGain = null;
+      this.musicTracks.clear();
       this.trackUnlocked = false;
       if (this.ctx && this.ctx.state !== 'closed') {
         void this.ctx.close();

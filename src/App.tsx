@@ -548,6 +548,11 @@ export default function App() {
 
   const beginOutdoorCelebration = useCallback(() => {
     clearCelebrationTimer();
+    // Celebration starts the moment the last player escapes: visual fireworks,
+    // victory music and the one-shot three-second fireworks sound all begin here.
+    engineRef.current?.startExitCelebration();
+    audioRef.current?.setMusicScene('victory');
+    audioRef.current?.playFireworksShow();
     setCelebrationSecondsLeft(CELEBRATION_DURATION_SECONDS);
     let remaining = CELEBRATION_DURATION_SECONDS;
     celebrationIntervalRef.current = window.setInterval(() => {
@@ -794,12 +799,11 @@ export default function App() {
             timeMs: p.exitTimeMs,
           })),
         );
-        engineRef.current?.startExitCelebration();
-        audioRef.current?.playVictoryTheme();
         beginOutdoorCelebration();
       },
       onMatchClosed: ({ reason }) => {
         clearCelebrationTimer();
+        audioRef.current?.stopFireworksShow();
         engineRef.current?.stopSpectating();
         webrtcRef.current?.cleanupAll();
         pendingMatchRef.current = null;
@@ -813,6 +817,7 @@ export default function App() {
       },
       onLobbyKicked: ({ reason }) => {
         clearCelebrationTimer();
+        audioRef.current?.stopFireworksShow();
         engineRef.current?.stopSpectating();
         webrtcRef.current?.cleanupAll();
         pendingMatchRef.current = null;
@@ -1407,6 +1412,7 @@ export default function App() {
   const beginSoloRun = useCallback(
     (maze: MazeDefinition, launchRules: MazeRuleConfig) => {
       clearCelebrationTimer();
+      audioRef.current?.stopFireworksShow();
       audioRef.current?.unlockAndStartAmbient();
       audioRef.current?.playUIClick();
       soloRulesRef.current = launchRules;
@@ -1732,6 +1738,7 @@ export default function App() {
 
   const handleLeaveToLobby = useCallback(async () => {
     clearCelebrationTimer();
+    audioRef.current?.stopFireworksShow();
     engineRef.current?.stopSpectating();
     engineRef.current?.stopExitCelebration();
     audioRef.current?.playUIClick();
@@ -1769,6 +1776,7 @@ export default function App() {
   // The party and voice session stay alive; only the run state is reset.
   const handleReturnToSquadRoom = useCallback(async () => {
     clearCelebrationTimer();
+    audioRef.current?.stopFireworksShow();
     engineRef.current?.stopSpectating();
     engineRef.current?.stopExitCelebration();
     audioRef.current?.playUIClick();

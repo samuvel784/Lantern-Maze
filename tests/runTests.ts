@@ -8,11 +8,13 @@ import {
   PLAYER_EYE_HEIGHT,
   PLAYER_RADIUS,
   countWallObstructions,
+  getExitPlazaBounds,
   getLobbyPlazaBounds,
   gridToWorld,
   isAtExit,
   isInExitAlcove,
   isInStartingCourtyard,
+  isInsideExitPlaza,
   isInsideLobbyPlaza,
   isWallTile,
   resolveLobbyCollision,
@@ -81,7 +83,13 @@ import {
 } from '../server/validation/inputValidation.ts';
 import {
   AudioManager,
+  FIREWORKS_SOUND_DURATION_MS,
+  FIREWORKS_SOUND_SCHEDULE,
+  LOBBY_MUSIC_URL,
   MUSIC_TRACK_URL,
+  VICTORY_MUSIC_URL,
+  getFireworksSoundWindowMs,
+  getMusicTrackUrl,
   isGeneratedScoreScene,
   isMusicTrackScene,
   type SpatialSoundOptions,
@@ -3045,6 +3053,94 @@ async function run(): Promise<void> {
     }
   });
 
+  await test('Exit plaza mirrors the lobby plaza, stays walkable, and keeps the exit trigger and maze walls intact', () => {
+    for (const maze of MAZES) {
+      const cs = maze.cellSize;
+      const halfH = (maze.height * cs) / 2;
+      const gate = gridToWorld(maze, maze.exitGate, 0);
+      const plaza = getExitPlazaBounds(maze);
+      const lobby = getLobbyPlazaBounds(maze);
+
+      assert.ok(plaza.width >= 28 && plaza.width <= 40, `${maze.id} exit plaza width`);
+      assert.ok(plaza.depth >= 16 && plaza.depth <= 24, `${maze.id} exit plaza depth`);
+      assert.ok(Math.abs(plaza.centerX - gate.x) < 1e-9, `${maze.id} exit plaza centred on exit gate`);
+      assert.ok(Math.abs(plaza.minZ - halfH) < 1e-9, `${maze.id} exit plaza meets the south wall`);
+      assert.ok(plaza.maxZ > halfH + cs * 2, `${maze.id} exit plaza extends well south of the maze`);
+      assert.ok(
+        plaza.minZ > lobby.maxZ,
+        `${maze.id} exit plaza stays separate from the lobby plaza`,
+      );
+      assert.deepEqual(getExitPlazaBounds(maze), plaza, 'exit plaza bounds are deterministic');
+      assert.equal(isInsideExitPlaza(maze, plaza.centerX, plaza.centerZ), true);
+      assert.equal(isInsideExitPlaza(maze, plaza.centerX, plaza.minZ - 1), false);
+
+      // Interior corners are freely walkable in normal sealed-gate gameplay.
+      for (const [x, z] of [
+        [plaza.minX + 0.6, plaza.minZ + 0.6],
+        [plaza.maxX - 0.6, plaza.minZ + 0.6],
+        [plaza.minX + 0.6, plaza.maxZ - 0.6],
+        [plaza.maxX - 0.6, plaza.maxZ - 0.6],
+      ]) {
+        const free = resolveStartPlazaCollision(maze, x, z, 0.5, { gateSealed: true });
+        assert.equal(free.collided, false, `${maze.id} exit plaza corner is walkable`);
+        assert.ok(Math.abs(free.x - x) < 1e-9 && Math.abs(free.z - z) < 1e-9);
+        const direct = resolveMazeCollision(maze, x, z, 0.5);
+        assert.equal(direct.collided, false, `${maze.id} exit plaza free in maze resolver`);
+      }
+
+      // Plaza edges clamp like the lobby plaza.
+      const low = resolveMazeCollision(maze, plaza.minX - 50, plaza.minZ + 1, 0.5);
+      assert.equal(low.collided, true);
+      assert.ok(Math.abs(low.x - (plaza.minX + 0.5)) < 1e-9);
+      const far = resolveMazeCollision(maze, plaza.centerX, plaza.maxZ + 50, 0.5);
+      assert.equal(far.collided, true);
+      assert.ok(Math.abs(far.z - (plaza.maxZ - 0.5)) < 1e-9);
+
+      // Exit gate mouth opens directly into the plaza; adjacent south wall stays solid.
+      const justOutsideGate = resolveMazeCollision(
+        maze,
+        gate.x,
+        halfH + PLAYER_RADIUS + 0.1,
+        PLAYER_RADIUS,
+      );
+      assert.equal(justOutsideGate.collided, false, `${maze.id} exit gate opens into plaza`);
+      let southWallX = maze.exitGate.x + 1 < maze.width ? maze.exitGate.x + 1 : maze.exitGate.x - 1;
+      for (let pass = 0; pass < 2; pass++) {
+        let found = false;
+        for (let gx = 0; gx < maze.width; gx++) {
+          if (
+            gx !== maze.exitGate.x &&
+            isWallTile(maze, gx, maze.height - 1) &&
+            (pass === 1 || !isWallTile(maze, gx, maze.height - 2))
+          ) {
+            southWallX = gx;
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      const wallWorld = gridToWorld(maze, { x: southWallX, z: maze.height - 1 }, 0);
+      const wallNorthEdge = halfH - cs;
+      const steppedIn = resolveMazeCollision(
+        maze,
+        wallWorld.x,
+        wallNorthEdge + 0.1,
+        PLAYER_RADIUS,
+      );
+      assert.equal(steppedIn.collided, true, `${maze.id} south wall blocks bypass into exit plaza`);
+      assert.ok(
+        steppedIn.z <= wallNorthEdge - PLAYER_RADIUS + 1e-6,
+        `${maze.id} player cannot slip through the south wall into the plaza`,
+      );
+
+      // Exit trigger keeps its original compact archway footprint.
+      assert.equal(isAtExit(maze, gate.x, halfH + 0.5), true);
+      assert.equal(isAtExit(maze, plaza.centerX, plaza.maxZ - 0.5), false, 'plaza corners do not re-trigger exit');
+      assert.equal(isAtExit(maze, plaza.centerX, halfH + cs * 2.5), false);
+    }
+  });
+
   await test('Ambient scenery is deterministic, sits outside walkable areas and ignores hidden maze data', () => {
     const base = MAZES[0];
     const atmosphere = { timeOfDay: 'night' as const, weather: 'heavy_fog' as const };
@@ -3072,6 +3168,11 @@ async function run(): Promise<void> {
           isInsideLobbyPlaza(maze, point.x, point.z),
           false,
           `${maze.id} scenery stays out of the lobby plaza`,
+        );
+        assert.equal(
+          isInsideExitPlaza(maze, point.x, point.z),
+          false,
+          `${maze.id} scenery stays out of the exit plaza`,
         );
         assert.ok(
           Math.abs(point.x) > halfW + cs * 0.5 || Math.abs(point.z) > halfH + cs * 0.5,
@@ -3107,6 +3208,13 @@ async function run(): Promise<void> {
 
   await test('Lobby and victory use the bundled MP3 track while maze runs keep the generated score', () => {
     assert.equal(MUSIC_TRACK_URL, '/audio/the-perimeter-breach.mp3');
+    assert.equal(LOBBY_MUSIC_URL, '/audio/the-perimeter-breach.mp3');
+    assert.equal(VICTORY_MUSIC_URL, '/audio/victory.mp3');
+    assert.equal(getMusicTrackUrl('lobby'), LOBBY_MUSIC_URL);
+    assert.equal(getMusicTrackUrl('victory'), VICTORY_MUSIC_URL);
+    assert.notEqual(getMusicTrackUrl('victory'), getMusicTrackUrl('lobby'));
+    assert.equal(getMusicTrackUrl('match'), null);
+    assert.equal(getMusicTrackUrl('royale'), null);
     assert.equal(isMusicTrackScene('lobby'), true);
     assert.equal(isMusicTrackScene('victory'), true);
     assert.equal(isMusicTrackScene('match'), false);
@@ -3138,12 +3246,54 @@ async function run(): Promise<void> {
     assert.equal(audio.getMusicScene(), 'lobby');
 
     const mp3 = readFileSync(new URL('../public/audio/the-perimeter-breach.mp3', import.meta.url));
-    assert.ok(mp3.length > 500_000, 'the lobby/victory music asset is bundled');
+    assert.ok(mp3.length > 500_000, 'the lobby music asset is bundled');
+    const victoryMp3 = readFileSync(new URL('../public/audio/victory.mp3', import.meta.url));
+    assert.ok(victoryMp3.length > 500_000, 'the victory music asset is bundled');
+    assert.ok(
+      !victoryMp3.equals(mp3),
+      'victory music is a separate track from the lobby loop',
+    );
     const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
     const cspHeader = headers.split(/\r?\n/).find((line) => line.includes('Content-Security-Policy'));
     assert.ok(cspHeader && cspHeader.includes("media-src 'self' blob:"), 'hosted CSP allows same-origin audio');
     const serverSource = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     assert.ok(serverSource.includes("media-src 'self' blob:"), 'self-hosted CSP allows same-origin audio');
+
+    // Fireworks sound show is one-shot, non-looping in structure, and capped at 3 seconds.
+    assert.equal(FIREWORKS_SOUND_DURATION_MS, 3000);
+    assert.ok(FIREWORKS_SOUND_SCHEDULE.length > 0);
+    for (const cue of FIREWORKS_SOUND_SCHEDULE) {
+      assert.ok(cue.startMs >= 0 && cue.durationMs > 0, 'fireworks cue timing is positive');
+      assert.ok(
+        cue.startMs + cue.durationMs <= FIREWORKS_SOUND_DURATION_MS,
+        `fireworks ${cue.kind} cue ends inside the 3s window`,
+      );
+    }
+    assert.equal(getFireworksSoundWindowMs(), 3000);
+    assert.ok(
+      new Set(FIREWORKS_SOUND_SCHEDULE.map((cue) => cue.kind)).size >= 2,
+      'fireworks show has distinct launch/boom/crackle cues',
+    );
+    // Retire the old synthesized victory theme from the victory triggers so it
+    // cannot clash with Victory.mp3.
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const engineSource = readFileSync(new URL('../src/game/GameEngine.ts', import.meta.url), 'utf8');
+    assert.ok(!appSource.includes('playVictoryTheme'), 'App does not play the synthesized victory theme');
+    assert.ok(
+      !engineSource.includes('playVictoryTheme'),
+      'GameEngine does not play the synthesized victory theme',
+    );
+    assert.ok(
+      appSource.includes("audioRef.current?.setMusicScene('victory')") &&
+        appSource.includes('playFireworksShow()') &&
+        appSource.includes('startExitCelebration()'),
+      'celebration start triggers victory music, fireworks audio, and visual fireworks',
+    );
+    assert.ok(
+      audioSource.includes('FIREWORKS_SOUND_DURATION_MS') &&
+        audioSource.includes('stopFireworksShow'),
+      'fireworks audio has an explicit 3s cleanup path',
+    );
 
     const quickRef = QUICK_REF_CONTROL_GROUPS.flatMap((group) => group.items);
     const jumpItem = quickRef.find((item) => item.id === 'jump');
