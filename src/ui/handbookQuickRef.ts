@@ -50,21 +50,21 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
       },
       {
         id: 'toggle-mouse-look',
-        label: 'Toggle Mouse Look',
+        label: 'Toggle Mouse Look (or double-click viewport)',
         keyLabel: 'P',
         accent: 'ember',
-        keywords: 'pointer lock unlock toggle cursor free mouse look bag handbook settings audio',
+        keywords: 'pointer lock unlock toggle cursor free mouse look double click dblclick bag handbook settings audio',
       },
       {
         id: 'toggle-fullscreen',
-        label: 'Toggle Fullscreen',
+        label: 'Fullscreen ON / OFF',
         keyLabel: 'F',
         keywords: 'fullscreen window enter exit toggle',
       },
       {
         id: 'exit-fullscreen',
         label: 'Exit Fullscreen',
-        keyLabel: 'ESC',
+        keyLabel: 'Esc',
         keywords: 'escape fullscreen window browser exit',
       },
     ],
@@ -74,11 +74,11 @@ export const QUICK_REF_CONTROL_GROUPS: readonly QuickRefControlGroup[] = [
     title: 'Equipment & Interactions',
     items: [
       {
-        id: 'lantern-cycle',
-        label: 'Lantern Light: Off → Wide 16m → Focused 30m',
+        id: 'lantern-toggle',
+        label: 'Lantern Light: starts OFF, toggle ON / OFF',
         keyLabel: 'G',
         accent: 'gold',
-        keywords: 'torch light lantern dark visibility beam mode 16 30 meters wide flood spot off',
+        keywords: 'torch light lantern dark visibility beam mode 16 30 meters wide flood spot off on toggle',
       },
       {
         id: 'chalk-flare',

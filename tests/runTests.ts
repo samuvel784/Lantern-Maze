@@ -17,6 +17,7 @@ import {
   isWallTile,
   resolveLobbyCollision,
   resolveMazeCollision,
+  resolveStartPlazaCollision,
 } from '../shared/collision.ts';
 import { MAZES, getMazeById } from '../shared/mazeData/index.ts';
 import {
@@ -81,6 +82,7 @@ import {
 import {
   AudioManager,
   MUSIC_TRACK_URL,
+  isGeneratedScoreScene,
   isMusicTrackScene,
   type SpatialSoundOptions,
   type SurfaceType,
@@ -2032,12 +2034,19 @@ async function run(): Promise<void> {
   await test('Quick-Ref keyword search filters controls accurately and page history navigates Back cleanly', () => {
     const allItems = QUICK_REF_CONTROL_GROUPS.flatMap((g) => g.items);
     assert.ok(allItems.length >= 12);
-    assert.equal(matchesQuickRefQuery('', 'Lantern Light: Off → Wide 16m → Focused 30m', 'G'), true);
+    const lanternItem = allItems.find((item) => item.id === 'lantern-toggle');
+    assert.ok(lanternItem, 'Quick-Ref lists the lantern toggle');
+    assert.match(lanternItem!.label, /starts OFF/i);
+    assert.match(lanternItem!.label, /toggle ON \/ OFF/i);
+    const mouseLookItem = allItems.find((item) => item.id === 'toggle-mouse-look');
+    assert.ok(mouseLookItem && /double-click/i.test(mouseLookItem.label));
+    const fullscreenItem = allItems.find((item) => item.id === 'toggle-fullscreen');
+    assert.ok(fullscreenItem && fullscreenItem.label === 'Fullscreen ON / OFF');
 
     const lanternMatches = allItems.filter((item) =>
-      matchesQuickRefQuery('16m lantern', item.label, item.keyLabel, item.keywords),
+      matchesQuickRefQuery('lantern toggle', item.label, item.keyLabel, item.keywords),
     );
-    assert.ok(lanternMatches.some((i) => i.id === 'lantern-cycle'));
+    assert.ok(lanternMatches.some((i) => i.id === 'lantern-toggle'));
     assert.equal(lanternMatches.some((i) => i.id === 'walk-strafe'), false);
 
     const sprintMatches = allItems.filter((item) =>
@@ -2232,8 +2241,9 @@ async function run(): Promise<void> {
     assert.ok(safe.settings.hudLayout.controls.joystick.x <= 0.94);
   });
 
-  // 33. Starting gate holds everyone for GATE_INTRO_MS, then the run clock starts on maze entry
-  await test('Starting gate holds players for 10 seconds and the run clock starts only when entering the maze', () => {
+  // 33. Starting gate holds the closed gate line for GATE_INTRO_MS while players roam the plaza,
+  // then the run clock starts only on maze entry
+  await test('Starting gate blocks the closed gate for 10 seconds while plaza movement works, and the run clock starts only on maze entry', () => {
     assert.equal(GATE_INTRO_MS, 10_000);
     const mm = new MatchManager();
     const room = mm.createPrivateMatch('gate-1', 'maze_001', 'GateRunner', 0, undefined, {
@@ -2250,6 +2260,24 @@ async function run(): Promise<void> {
 
     const maze = getMazeById('maze_001')!;
     const gatePos = gridToWorld(maze, maze.entranceGate, PLAYER_EYE_HEIGHT);
+    const plaza = getLobbyPlazaBounds(maze);
+    const plazaMove = mm.updatePlayerMovement('gate-1', {
+      x: gatePos.x,
+      y: PLAYER_EYE_HEIGHT,
+      z: gatePos.z - maze.cellSize * 2.5,
+      yaw: 0,
+      pitch: 0,
+      moving: true,
+      sprinting: false,
+      seq: 1,
+    });
+    assert.ok(plazaMove, 'movement works in the starting plaza during the countdown');
+    assert.equal(plazaMove!.updatedSnapshot, undefined, 'countdown movement is not reported as an error');
+    assert.ok(
+      plazaMove!.player?.position.z <= plaza.gateLockZ,
+      'plaza movement during the countdown stays in front of the locked gate line',
+    );
+
     const blocked = mm.updatePlayerMovement('gate-1', {
       x: gatePos.x,
       y: PLAYER_EYE_HEIGHT,
@@ -2258,9 +2286,18 @@ async function run(): Promise<void> {
       pitch: 0,
       moving: true,
       sprinting: false,
-      seq: 1,
+      seq: 2,
     });
-    assert.equal(blocked, null, 'movement is ignored until the gate opens');
+    assert.ok(blocked, 'movement is processed during the countdown');
+    assert.ok(
+      blocked!.player!.position.z <= plaza.gateLockZ,
+      'the closed starting gate still blocks entry into the maze during the countdown',
+    );
+    assert.equal(
+      mm.getMatchSnapshot(room.data!.matchId)!.runStartedAt,
+      undefined,
+      'the run clock is still untouched while the gate is closed',
+    );
 
     (
       mm as unknown as { matches: Map<string, { startedAt: number }> }
@@ -2273,7 +2310,7 @@ async function run(): Promise<void> {
       pitch: 0,
       moving: true,
       sprinting: false,
-      seq: 2,
+      seq: 3,
     });
     assert.ok(allowed, 'movement works after the gate opens');
     assert.equal(
@@ -2309,7 +2346,7 @@ async function run(): Promise<void> {
       pitch: 0,
       moving: true,
       sprinting: false,
-      seq: 3,
+      seq: 4,
     });
     assert.ok(entered);
     const enteredSnap = mm.getMatchSnapshot(room.data!.matchId)!;
@@ -2333,7 +2370,7 @@ async function run(): Promise<void> {
       pitch: 0,
       moving: true,
       sprinting: true,
-      seq: 4,
+      seq: 5,
     });
     const after = mm.getMatchSnapshot(room.data!.matchId)!;
     const pos = after.players.find((p) => p.id === 'gate-1')!.position;
@@ -3074,6 +3111,20 @@ async function run(): Promise<void> {
     assert.equal(isMusicTrackScene('victory'), true);
     assert.equal(isMusicTrackScene('match'), false);
     assert.equal(isMusicTrackScene('royale'), false);
+    // Generated pad score must only be scheduled for maze runs / Royale, never lobby or victory.
+    assert.equal(isGeneratedScoreScene('lobby'), false);
+    assert.equal(isGeneratedScoreScene('victory'), false);
+    assert.equal(isGeneratedScoreScene('match'), true);
+    assert.equal(isGeneratedScoreScene('royale'), true);
+    const audioSource = readFileSync(new URL('../src/audio/AudioManager.ts', import.meta.url), 'utf8');
+    assert.ok(
+      audioSource.includes('if (!isGeneratedScoreScene(this.musicScene)) return;'),
+      'pad scheduler guard excludes lobby and victory',
+    );
+    assert.ok(
+      !/this\.musicScene === 'lobby' \|\| this\.musicScene === 'victory'/.test(audioSource),
+      'no generated pad branch targets lobby/victory',
+    );
 
     const audio = new AudioManager();
     assert.equal(audio.getMusicScene(), 'lobby');
@@ -3099,6 +3150,101 @@ async function run(): Promise<void> {
     const leverItem = quickRef.find((item) => item.id === 'lever-plate');
     assert.ok(jumpItem && /Space/.test(jumpItem.keyLabel), 'Quick-Ref lists Space for jumping');
     assert.ok(leverItem && !/Space/.test(leverItem.keyLabel), 'switch levers are E-only');
+  });
+
+  await test('Start-plaza collision matches the visual plaza, keeps the gate closed, opens the union, and re-seals', () => {
+    for (const maze of MAZES) {
+      const cs = maze.cellSize;
+      const plaza = getLobbyPlazaBounds(maze);
+
+      // Closed gate (countdown): full visual plaza is walkable, the gate line blocks.
+      const insidePlaza = resolveStartPlazaCollision(
+        maze,
+        plaza.minX + 0.6,
+        plaza.minZ + 0.6,
+        0.5,
+        { gateOpen: false },
+      );
+      assert.equal(insidePlaza.collided, false, `${maze.id} can reach the plaza corners while the gate is closed`);
+      const pushedOut = resolveStartPlazaCollision(
+        maze,
+        plaza.maxX + 20,
+        plaza.maxZ + 20,
+        0.5,
+        { gateOpen: false },
+      );
+      assert.equal(pushedOut.collided, true);
+      assert.ok(pushedOut.x <= plaza.maxX - 0.5 + 1e-9);
+      assert.ok(pushedOut.z <= plaza.gateLockZ + 1e-9, `${maze.id} closed gate locks the gate line`);
+
+      // Open gate: can walk from the plaza through the entrance archway and back.
+      const gateInside = gridToWorld(maze, maze.entranceGate, 0);
+      const throughGate = resolveStartPlazaCollision(maze, gateInside.x, gateInside.z, PLAYER_RADIUS, {
+        gateOpen: true,
+      });
+      assert.equal(throughGate.collided, false, `${maze.id} entrance archway is passable once the gate opens`);
+      assert.ok(
+        Math.abs(throughGate.x - gateInside.x) < 1e-9 && Math.abs(throughGate.z - gateInside.z) < 1e-9,
+        `${maze.id} player can stand in the open entrance`,
+      );
+      const plazaWing = resolveStartPlazaCollision(maze, plaza.minX + 0.6, plaza.minZ + 0.6, 0.5, {
+        gateOpen: true,
+      });
+      assert.equal(plazaWing.collided, false, `${maze.id} plaza corners stay open when the gate is open`);
+      // Maze wall collision still applies once inside.
+      let wall = maze.entranceGate;
+      for (let gz = 0; gz < maze.height && wall === maze.entranceGate; gz++) {
+        for (let gx = 0; gx < maze.width; gx++) {
+          if (isWallTile(maze, gx, gz)) {
+            wall = { x: gx, z: gz };
+            break;
+          }
+        }
+      }
+      const wallTarget = gridToWorld(maze, wall, 0);
+      const openWall = resolveStartPlazaCollision(maze, wallTarget.x, wallTarget.z, PLAYER_RADIUS, {
+        gateOpen: true,
+      });
+      assert.equal(openWall.collided, true, `${maze.id} open-gate resolver collides with maze walls`);
+      assert.ok(
+        Math.abs(openWall.x - wallTarget.x) > 1e-6 || Math.abs(openWall.z - wallTarget.z) > 1e-6,
+        `${maze.id} open-gate resolver pushes the player out of a maze wall`,
+      );
+
+      // Sealed gate: a move from just inside the maze into the gate tile is
+      // pushed back into the maze, so the entrance stays blocked.
+      const sealedBlocked = resolveStartPlazaCollision(
+        maze,
+        gateInside.x,
+        gateInside.z + cs * 0.2,
+        PLAYER_RADIUS,
+        {
+          gateSealed: true,
+          closedGateCoords: new Set([`${maze.entranceGate.x},${maze.entranceGate.z}`]),
+        },
+      );
+      assert.equal(sealedBlocked.collided, true, `${maze.id} sealed gate blocks the entrance`);
+      assert.ok(
+        sealedBlocked.z >= gateInside.z + cs / 2 + PLAYER_RADIUS - 1e-6,
+        `${maze.id} sealed player cannot slip into the courtyard`,
+      );
+    }
+  });
+
+  await test('Tutorial & Coach Hints setting defaults ON, persists OFF, and migrating old settings keeps it ON', () => {
+    assert.equal(DEFAULT_SETTINGS.tutorialEnabled, true);
+    const store = new Map<string, string>();
+    const memory = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+    assert.equal(loadSettings(memory).tutorialEnabled, true, 'legacy settings migrate to tutorial ON');
+    store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ tutorialEnabled: false }));
+    assert.equal(loadSettings(memory).tutorialEnabled, false, 'OFF is persisted');
+    store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ tutorialEnabled: 'nope' }));
+    assert.equal(loadSettings(memory).tutorialEnabled, true, 'invalid values fall back to ON');
   });
 
   await test('Game metadata matches package.json and the static HTML shell', () => {

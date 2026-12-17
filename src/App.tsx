@@ -73,6 +73,7 @@ import { PlayerIdentityModal } from './ui/PlayerIdentityModal.tsx';
 import { PlayerReportModal } from './ui/PlayerReportModal.tsx';
 import { LegalPageRoute, legalRouteFromPath } from './ui/LegalPageRoute.tsx';
 import { RotateLandscapeOverlay } from './ui/RotateLandscapeOverlay.tsx';
+import { TutorialOverlay, type TutorialContext } from './ui/TutorialOverlay.tsx';
 import { useFullscreenBackGuard } from './utils/useFullscreenBackGuard.ts';
 import { MazeBriefingModal } from './ui/MazeBriefingModal.tsx';
 import { clearInviteCodeFromUrl, readInviteCodeFromUrl } from './utils/invite.ts';
@@ -316,6 +317,11 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showHudEditor, setShowHudEditor] = useState(false);
+  // New-player guided tour: shown once automatically, dismissed with Skip/Finish,
+  // or re-opened from Settings > Replay tutorial while Tutorial & Coach Hints is ON.
+  const [tutorialDismissedLobby, setTutorialDismissedLobby] = useState(false);
+  const [tutorialDismissedGame, setTutorialDismissedGame] = useState(false);
+  const [tutorialManualContext, setTutorialManualContext] = useState<TutorialContext | null>(null);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
@@ -372,7 +378,7 @@ export default function App() {
   // reports `runStartedAt`, so client/server clock skew cannot offset the HUD.
   const runClockAnchorRef = useRef<{ serverRunStartedAt: number; localStartedAt: number } | null>(null);
   const [fps, setFps] = useState(60);
-  const [torchEnabled, setTorchEnabled] = useState(true);
+  const [torchEnabled, setTorchEnabled] = useState(false);
   const [lanternMode, setLanternMode] = useState<LanternMode>(
     () => settingsRef.current.defaultLanternMode ?? 'wide',
   );
@@ -417,6 +423,7 @@ export default function App() {
   const landscape = useLandscapeState();
 
   const maybeShowFeatureTip = useCallback((key: FeatureTipKey, allowInMatch = false) => {
+    if (!settingsRef.current.tutorialEnabled) return;
     if (!allowInMatch && screenRef.current !== 'lobby') return;
     let seen = false;
     try {
@@ -1273,6 +1280,11 @@ export default function App() {
   }, [landscape.fullscreenSupported]);
 
   const handleUpdateSettings = useCallback((next: PlayerSettings) => {
+    // Turning Tutorial & Coach Hints back ON replays the guided tour.
+    if (next.tutorialEnabled && !settingsRef.current.tutorialEnabled) {
+      setTutorialDismissedLobby(false);
+      setTutorialDismissedGame(false);
+    }
     setSettings(next);
     saveSettings(next);
     audioRef.current?.applySettings(next);
@@ -1946,9 +1958,9 @@ export default function App() {
       ...settingsRef.current,
       ...LANTERN_DEFAULT_VALUES,
     });
-    engineRef.current?.setTorch(true);
+    engineRef.current?.setTorch(false);
     engineRef.current?.setLanternMode(LANTERN_DEFAULT_VALUES.defaultLanternMode);
-    setTorchEnabled(true);
+    setTorchEnabled(false);
     setLanternMode(LANTERN_DEFAULT_VALUES.defaultLanternMode);
   }, [handleUpdateSettings]);
 
@@ -2241,6 +2253,7 @@ export default function App() {
                 pendingActionRef.current = null;
                 setShowIdentityModal(true);
               }}
+              showCoachHints={settings.tutorialEnabled}
               onOpenSettings={() => {
                 audioRef.current?.playUIClick();
                 setShowSettings(true);
@@ -2423,6 +2436,7 @@ export default function App() {
               onCalloutWheelOpenChange={handleCalloutWheelOpenChange}
               celebrating={celebrationSecondsLeft !== null}
               gateCountdown={gateCountdown}
+              showCoachHints={settings.tutorialEnabled}
               onOpenHandbook={handleOpenHandbook}
               spectating={spectate.active}
               spectateTargetName={spectate.targetName}
@@ -2518,6 +2532,55 @@ export default function App() {
           />
         )}
 
+        {(() => {
+          if (!settings.tutorialEnabled) return null;
+          const device: 'desktop' | 'touch' =
+            settings.touchControls === 'mobile' ||
+            (typeof window !== 'undefined' &&
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(pointer: coarse)').matches)
+              ? 'touch'
+              : 'desktop';
+          let context: TutorialContext | null = null;
+          const manualVisible =
+            (tutorialManualContext === 'lobby' &&
+              screen === 'lobby' &&
+              !showIntro &&
+              !showOnboarding) ||
+            (tutorialManualContext === 'game' && screen === 'playing');
+          if (manualVisible && tutorialManualContext) {
+            context = tutorialManualContext;
+          } else if (
+            screen === 'lobby' &&
+            !showIntro &&
+            !showOnboarding &&
+            !match &&
+            !showSettings &&
+            !showMapDrawer &&
+            !showEndlessModal &&
+            !showIdentityModal &&
+            !showHandbook &&
+            !tutorialDismissedLobby
+          ) {
+            context = 'lobby';
+          } else if (screen === 'playing' && !tutorialDismissedLobby && !tutorialDismissedGame) {
+            context = 'game';
+          }
+          if (!context) return null;
+          return (
+            <TutorialOverlay
+              device={device}
+              context={context}
+              onClose={() => {
+                audioRef.current?.playUIClick();
+                setTutorialManualContext(null);
+                if (context === 'game') setTutorialDismissedGame(true);
+                else setTutorialDismissedLobby(true);
+              }}
+            />
+          );
+        })()}
+
         {featureTip && (
           <div
             role="dialog"
@@ -2603,6 +2666,13 @@ export default function App() {
               audioRef.current?.playUIClick();
               setShowSettings(false);
               setShowHudEditor(true);
+            }}
+            onReplayTutorial={() => {
+              audioRef.current?.playUIClick();
+              setTutorialDismissedLobby(false);
+              setTutorialDismissedGame(false);
+              setTutorialManualContext(screen === 'playing' ? 'game' : 'lobby');
+              setShowSettings(false);
             }}
             onClose={() => setShowSettings(false)}
             backupProfile={profile}

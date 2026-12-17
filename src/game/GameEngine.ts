@@ -248,8 +248,8 @@ export class GameEngine {
   private torchNoiseCurrent = 0;
   private torchNoiseTarget = 0;
   private nextTorchSampleAt = 0;
-  private torchEnabled = true;
-  private lastReportedTorchEnabled = true;
+  private torchEnabled = false;
+  private lastReportedTorchEnabled = false;
   private lanternMode: LanternMode = 'wide';
   private lanternColor: LanternColorId = 'warm';
   private resizeObserver: ResizeObserver | null = null;
@@ -534,8 +534,10 @@ export class GameEngine {
   };
 
   private resetTorchState(): void {
-    this.torchEnabled = true;
-    this.audio.setTorchActive(true);
+    // Every run starts with the lantern OFF; one tap of G (or the HUD button,
+    // gamepad B / D-pad up) turns it on using the configured Wide/Spot beam.
+    this.torchEnabled = false;
+    this.audio.setTorchActive(false);
     this.emitTorchState(true);
     this.callbacks.onLanternModeChange?.(this.lanternMode);
   }
@@ -572,24 +574,22 @@ export class GameEngine {
     this.emitTorchState(true);
   }
 
-  /** One control cycles Off -> Wide -> Focused Beam -> Off. */
+  /**
+   * One control toggles the lantern OFF and ON. Turning it on uses the
+   * player's configured beam (Wide or Spot from Settings).
+   */
   toggleLanternMode(): void {
     if ((this.mode !== 'solo' && this.mode !== 'multiplayer') || this.paused) return;
-    if (!this.torchEnabled) {
-      this.torchEnabled = true;
-      this.lanternMode = 'wide';
-      this.audio.setTorchActive(true);
-      this.audio.playTorchToggle(true);
-      this.emitTorchState(true);
-    } else if (this.lanternMode === 'wide') {
-      this.lanternMode = 'spot';
-      this.audio.playLanternModeSwitch(this.lanternMode);
-    } else {
+    if (this.torchEnabled) {
       this.torchEnabled = false;
       this.audio.setTorchActive(false);
       this.audio.playTorchToggle(false);
-      this.emitTorchState(true);
+    } else {
+      this.torchEnabled = true;
+      this.audio.setTorchActive(true);
+      this.audio.playTorchToggle(true);
     }
+    this.emitTorchState(true);
     this.callbacks.onLanternModeChange?.(this.lanternMode);
   }
 
@@ -714,6 +714,11 @@ export class GameEngine {
     this.torchFlicker = settings.torchFlicker;
     this.lanternColor = settings.lanternColor ?? 'warm';
     this.applyLanternColor();
+    const configuredLanternMode = settings.defaultLanternMode ?? this.lanternMode;
+    if (configuredLanternMode !== this.lanternMode) {
+      this.lanternMode = configuredLanternMode;
+      this.callbacks.onLanternModeChange?.(this.lanternMode);
+    }
     this.shadowDistance = settings.shadowDistance;
     this.targetFps = settings.targetFps;
     this.autoTuneEnabled = settings.autoTuneEnabled;
@@ -2153,15 +2158,16 @@ export class GameEngine {
   }
 
   /**
-   * Holds everyone behind the massive starting gate for `remainingMs`. Walking is
-   * frozen (looking still works). The run clock does not start here: it starts
-   * when the first player actually enters the maze.
+   * Holds everyone behind the massive starting gate for `remainingMs`.
+   * Players may freely walk, run and jump around the starting plaza while the
+   * gate stays closed (both solo and multiplayer). The run clock does not start
+   * here: it starts when the first player actually enters the maze.
    */
   beginGateIntro(remainingMs: number): void {
     const remaining = Math.max(0, remainingMs);
     this.gateIntroRemainingMs = remaining;
     this.gateIntroActive = remaining > 0;
-    this.playerController.setMovementFrozen(this.gateIntroActive);
+    this.playerController.setMovementFrozen(false);
     this.mazeRenderer?.setStartingGateOpen(!this.gateIntroActive, true);
     this.emitGateCountdown(remaining > 0 ? Math.ceil(remaining / 1000) : null);
     if (!this.gateIntroActive) this.onStartingGateOpened();
@@ -2825,7 +2831,10 @@ export class GameEngine {
               `${this.activeMaze.entranceGate.x},${this.activeMaze.entranceGate.z}`,
             );
           }
-          const move = this.playerController.update(dt, this.activeMaze, closedGates);
+          const move = this.playerController.update(dt, this.activeMaze, closedGates, {
+            open: !this.gateIntroActive,
+            sealed: this.startGateSealed,
+          });
 
           if (this.mode === 'solo' && !this.startGateSealed && !this.gateIntroActive) {
             const cell = worldToGrid(

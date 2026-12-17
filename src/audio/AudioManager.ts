@@ -50,6 +50,11 @@ export function isMusicTrackScene(scene: MusicScene): boolean {
   return scene === 'lobby' || scene === 'victory';
 }
 
+/** In-maze runs and Royale use the generated pad score instead of the MP3 track. */
+export function isGeneratedScoreScene(scene: MusicScene): boolean {
+  return !isMusicTrackScene(scene);
+}
+
 export interface MovementAudioState {
   isPlaying: boolean;
   isMoving: boolean;
@@ -952,7 +957,7 @@ export class AudioManager {
     if (!this.ctx || !this.musicFilter || !this.ambientStarted) return;
     // Lobby and victory screens play the dedicated MP3 track; the generated
     // pad score is reserved for in-maze runs and Royale races.
-    if (!isMusicTrackScene(this.musicScene)) return;
+    if (!isGeneratedScoreScene(this.musicScene)) return;
     if (this.ctx.state !== 'running' || this.muted || this.masterVol <= 0.001 || this.musicVol <= 0.001) {
       return;
     }
@@ -967,29 +972,17 @@ export class AudioManager {
     // Warm D Dorian / D Minor atmospheric exploration tones (zero harsh dissonance)
     const brightScale = [146.83, 220.0, 261.63, 293.66, 329.63, 392.0, 440.0];
     const deepScale = [146.83, 174.61, 220.0, 261.63, 329.63, 349.23];
-    const lobbyScale = [174.61, 220.0, 261.63, 293.66, 349.23, 392.0, 440.0];
     const royaleScale = [110.0, 130.81, 146.83, 164.81, 220.0, 261.63];
-    const victoryScale = [293.66, 369.99, 440.0, 587.33, 739.99];
 
     let scale = nocturnalOrStorm ? deepScale : brightScale;
     let pattern = [0, 2, 4, 3, 1, 5, 2, 4];
     let padPeak = 0.12;
     let padDuration = 3.6;
-    if (this.musicScene === 'lobby') {
-      scale = lobbyScale;
-      pattern = [0, 2, 4, 5, 3, 4, 2, 1];
-      padPeak = 0.085;
-      padDuration = 4.2;
-    } else if (this.musicScene === 'royale') {
+    if (this.musicScene === 'royale') {
       scale = royaleScale;
       pattern = [0, 1, 0, 3, 0, 4, 2, 3];
       padPeak = 0.1;
       padDuration = 1.5;
-    } else if (this.musicScene === 'victory') {
-      scale = victoryScale;
-      pattern = [0, 2, 4, 3, 1, 3, 4, 2];
-      padPeak = 0.14;
-      padDuration = 2.2;
     }
 
     const step = pattern[this.musicStepIdx % pattern.length];
@@ -1044,8 +1037,6 @@ export class AudioManager {
     if (this.musicScene === 'royale') {
       // Low heartbeat pulse under the race countdown.
       playPadVoice(scale[0] / 2, now, 0.08, 0.7, 0);
-    } else if (this.musicScene === 'victory') {
-      playPadVoice(scale[scale.length - 1], now + 0.2, 0.07, 1.4, -panA);
     }
   }
 

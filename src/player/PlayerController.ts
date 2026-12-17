@@ -5,7 +5,7 @@ import {
   SPRINT_SPEED,
   WALK_SPEED,
   distanceToExit,
-  resolveMazeCollision,
+  resolveStartPlazaCollision,
 } from '../../shared/collision.ts';
 import {
   createJumpState,
@@ -75,6 +75,8 @@ export class PlayerController {
   onRunLatchChange: ((on: boolean) => void) | null = null;
 
   private isDraggingLook = false;
+  private pendingClickLockTimer: number | null = null;
+  private pointerLockActivatedAt = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private dragTravelPx = 0;
@@ -125,12 +127,20 @@ export class PlayerController {
     }
   }
 
+  private cancelPendingClickLock(): void {
+    if (this.pendingClickLockTimer !== null) {
+      window.clearTimeout(this.pendingClickLockTimer);
+      this.pendingClickLockTimer = null;
+    }
+  }
+
   setEnabled(active: boolean): void {
     this.enabled = active;
     if (!active) {
       this.paused = false;
       this.clearKeys();
       this.isDraggingLook = false;
+      this.cancelPendingClickLock();
       this.releasePointerLock();
     }
   }
@@ -138,6 +148,7 @@ export class PlayerController {
   setLobbyMode(active: boolean): void {
     this.enabled = active;
     this.paused = false;
+    this.cancelPendingClickLock();
     this.releasePointerLock(true);
   }
 
@@ -190,6 +201,7 @@ export class PlayerController {
     if (paused) {
       this.clearKeys();
       this.isDraggingLook = false;
+      this.cancelPendingClickLock();
       this.releasePointerLock(true);
     }
   }
@@ -505,6 +517,9 @@ export class PlayerController {
   private readonly handleMouseDown = (e: MouseEvent) => {
     if (!this.enabled || this.paused || e.button !== 0) return;
     this.audio.unlockAndStartAmbient();
+    // A second press inside the double-click window cancels the pending
+    // single-click lock so the double-click handler can toggle cleanly.
+    this.cancelPendingClickLock();
     if (!this.isPointerLocked) {
       this.isDraggingLook = true;
       this.dragTravelPx = 0;
@@ -518,6 +533,32 @@ export class PlayerController {
     this.isDraggingLook = false;
     this.dragTravelPx = 0;
     if (wasClick && this.enabled && !this.paused && !this.isPointerLocked && !this.pointerLockError) {
+      this.cancelPendingClickLock();
+      // Hold briefly so a double-click can cancel the single-click lock and
+      // toggle mouse look once (instead of locking and then unlocking).
+      this.pendingClickLockTimer = window.setTimeout(() => {
+        this.pendingClickLockTimer = null;
+        if (this.enabled && !this.paused && !this.isPointerLocked && !this.pointerLockError) {
+          this.requestPointerLock();
+        }
+      }, 340);
+    }
+  };
+
+  /** Double-clicking the viewport toggles mouse look (pointer lock) on or off. */
+  private readonly handleDoubleClick = (e: MouseEvent) => {
+    if (!this.enabled || this.paused) return;
+    e.preventDefault();
+    this.cancelPendingClickLock();
+    this.audio.unlockAndStartAmbient();
+    if (this.isPointerLocked || document.pointerLockElement === this.domElement) {
+      // If the first click of this double-click just enabled mouse look, keep
+      // it ON; a deliberate double-click on an already-locked view turns it OFF.
+      if (performance.now() - this.pointerLockActivatedAt > 700) {
+        this.releasePointerLock();
+      }
+    } else {
+      this.pointerLockError = false;
       this.requestPointerLock();
     }
   };
@@ -527,6 +568,7 @@ export class PlayerController {
     this.isPointerLocked = locked;
     if (locked) {
       this.pointerLockError = false;
+      this.pointerLockActivatedAt = performance.now();
     }
     // A clean unlock is intentional: the player needs the cursor for the UI
     // buttons (bag, handbook, light, audio), so the game is not paused here.
@@ -549,6 +591,7 @@ export class PlayerController {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove, { passive: true });
     this.domElement.addEventListener('mousedown', this.handleMouseDown);
+    this.domElement.addEventListener('dblclick', this.handleDoubleClick);
     window.addEventListener('mouseup', this.handleMouseUp);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockError);
@@ -559,6 +602,7 @@ export class PlayerController {
     dt: number,
     maze: MazeDefinition,
     closedGateCoords?: ReadonlySet<string>,
+    startGate?: { open: boolean; sealed: boolean },
   ): {
     exitDistance: number;
     movedDistance: number;
@@ -668,12 +712,16 @@ export class PlayerController {
     const nextX = this.position.x + this.velocity.x * dt;
     const nextZ = this.position.z + this.velocity.y * dt;
 
-    const resolved = resolveMazeCollision(
+    const resolved = resolveStartPlazaCollision(
       maze,
       nextX,
       nextZ,
       PLAYER_RADIUS,
-      closedGateCoords,
+      {
+        gateOpen: startGate?.open ?? true,
+        gateSealed: startGate?.sealed ?? false,
+        closedGateCoords,
+      },
     );
     if (resolved.collided && speed > 2.2) {
       this.audio.playWallBump();
@@ -722,7 +770,9 @@ export class PlayerController {
     window.removeEventListener('mousemove', this.handleMouseMove);
     // passive listeners are removed with the same (ignored) options
     this.domElement.removeEventListener('mousedown', this.handleMouseDown);
+    this.domElement.removeEventListener('dblclick', this.handleDoubleClick);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    this.cancelPendingClickLock();
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockError);
     window.removeEventListener('blur', this.handleWindowBlur);

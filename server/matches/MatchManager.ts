@@ -7,7 +7,7 @@ import {
   SPRINT_SPEED,
   gridToWorld,
   isAtExit,
-  resolveMazeCollision,
+  resolveStartPlazaCollision,
   worldToGrid,
 } from '../../shared/collision.ts';
 import { QUICK_CALLOUT_MAP, isValidQuickCalloutId } from '../../shared/callouts.ts';
@@ -1016,9 +1016,9 @@ export class MatchManager {
     const player = match.players.get(playerId);
     if (!player) return null;
 
-    // Everyone is held behind the starting gate until it finishes opening.
-    if (match.startedAt && Date.now() < match.startedAt) return null;
-
+    // During the countdown players may freely roam the starting plaza; the
+    // gate-aware resolver keeps the closed gate line (and the sealed gate
+    // after everyone enters) blocking. Do not reject movement here.
     if (
       !Number.isFinite(payload.x) ||
       !Number.isFinite(payload.z) ||
@@ -1073,12 +1073,17 @@ export class MatchManager {
     if (match.startGateSealed && match.maze.entranceGate) {
       closedGates.add(`${match.maze.entranceGate.x},${match.maze.entranceGate.z}`);
     }
-    const resolved = resolveMazeCollision(
+    const gateOpen = !match.startedAt || now >= match.startedAt;
+    const resolved = resolveStartPlazaCollision(
       match.maze,
       targetX,
       targetZ,
       PLAYER_RADIUS,
-      closedGates,
+      {
+        gateOpen,
+        gateSealed: Boolean(match.startGateSealed),
+        closedGateCoords: closedGates,
+      },
     );
     player.position.x = resolved.x;
     player.position.y = PLAYER_EYE_HEIGHT;

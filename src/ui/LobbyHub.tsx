@@ -111,6 +111,8 @@ interface LobbyHubProps {
   touchControlsMode?: TouchControlsMode;
   under13Restricted?: boolean;
   onOpenHandbook?: () => void;
+  /** When off (Settings > Tutorial & Coach Hints), hide coach hints in the lobby. */
+  showCoachHints?: boolean;
   /** Room code from an invite link, prefilled into the join box. */
   inviteCode?: string | null;
   /** Players whose text chat is hidden locally (remembered for this room session). */
@@ -193,6 +195,7 @@ export function LobbyHub({
   touchControlsMode = 'mobile',
   under13Restricted = false,
   onOpenHandbook,
+  showCoachHints = true,
   inviteCode = null,
   mutedChatPlayerIds = [],
   onToggleTextMute,
@@ -480,6 +483,7 @@ export function LobbyHub({
           <button
             type="button"
             onClick={onOpenSettings}
+            data-tutorial="settings"
             aria-label="Settings"
             title="Settings"
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-[#0e1014]/92 text-[#f2ece1] hover:border-[#d4a037]/60 shadow-lg"
@@ -502,6 +506,23 @@ export function LobbyHub({
           </button>
         </div>
       </header>
+
+      {/* Non-blocking device-aware control hints for the free-roam plaza */}
+      {showCoachHints && (
+        <div className="pointer-events-none relative z-10 mx-auto mt-1 hidden max-w-[min(94vw,62rem)] flex-col items-center gap-0.5 rounded-xl border border-white/10 bg-[#0e1014]/78 px-3 py-1.5 text-center text-[10px] leading-snug text-[#c6c1b8] shadow-lg sm:flex sm:text-[11px]">
+          <span className="hidden md:inline">
+            <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move around the plaza
+            {' · '}<span className="font-semibold text-[#f4c55b]">Space</span> jump
+            {' · '}<span className="font-semibold text-[#f4c55b]">Drag</span> to orbit the view
+          </span>
+          <span className="hidden md:inline">
+            F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click in a run toggles Mouse Look
+          </span>
+          <span className="md:hidden">
+            Drag the view to orbit · Joystick moves · Jump hops · F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen
+          </span>
+        </div>
+      )}
 
       {/* Error / room notice toast */}
       {errorMessage ? (
@@ -538,7 +559,10 @@ export function LobbyHub({
         {/* Left: Unified Virtual Joystick & Drag-Up Sprint Lock (Default Position shifted slightly right & up) */}
         <div className="pointer-events-auto flex items-end">
           {touchControlsMode === 'mobile' && !hudLayout?.customized && (
-            <div className="origin-bottom-left scale-[0.84] sm:scale-100 pl-2 pb-2 sm:pl-6 sm:pb-5">
+            <div
+              data-tutorial="joystick"
+              className="origin-bottom-left scale-[0.84] sm:scale-100 pl-2 pb-2 sm:pl-6 sm:pb-5"
+            >
               <VirtualSprintJoystick
                 variant="lobby"
                 onMove={onSetVirtualJoystick}
@@ -1269,6 +1293,7 @@ export function LobbyHub({
           <button
             type="button"
             onClick={onOpenMapDrawer}
+            data-tutorial="map"
             aria-label={`Select world: ${selectedMaze.name}`}
             className="flex items-center gap-2 sm:gap-2.5 rounded-xl border border-white/12 bg-[#0e1014]/94 p-1.5 sm:p-2.5 text-left hover:border-[#d4a037]/65 transition-all shadow-xl group"
           >
@@ -1294,6 +1319,7 @@ export function LobbyHub({
             <button
               type="button"
               data-lobby-draggable="true"
+              data-tutorial="maze-rules"
               onDragStart={(e) => e.preventDefault()}
               onPointerDown={(e) => handlePrepDragStart(e, true)}
               onClick={handlePrepToggleClick}

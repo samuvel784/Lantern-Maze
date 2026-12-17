@@ -127,6 +127,8 @@ interface GameHUDProps {
   /** Countdown seconds while the starting gate opens; null once it is open. */
   gateCountdown?: number | null;
   onOpenHandbook?: () => void;
+  /** When off (Settings > Tutorial & Coach Hints), hide coach hints while keeping core controls. */
+  showCoachHints?: boolean;
   /** Finished multiplayer players may optionally follow the remaining runners. */
   spectating?: boolean;
   spectateTargetName?: string | null;
@@ -203,6 +205,7 @@ export function GameHUD({
   celebrating = false,
   gateCountdown = null,
   onOpenHandbook,
+  showCoachHints = true,
   spectating = false,
   spectateTargetName = null,
   onToggleSpectate,
@@ -740,6 +743,28 @@ export function GameHUD({
           <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#c6c1b8]">
             The great gate is opening
           </span>
+          {showCoachHints && (
+            <div className="mx-4 mt-2 max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
+              {touchActive ? (
+                <>
+                  Roam the starting plaza now - the gate stays closed until 0. Use the
+                  joystick to move, drag the view to look, and the Jump button to hop. The
+                  run clock starts when you enter the maze.
+                </>
+              ) : (
+                <>
+                  Walk, run and jump around the starting plaza now - the gate stays closed
+                  until 0. <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move
+                  {' · '}<span className="font-semibold text-[#f4c55b]">Space</span> jump
+                  {' · '}<span className="font-semibold text-[#f4c55b]">R / Shift</span> run
+                  {' · '}Drag to look. The run clock starts when you enter the maze.
+                  <span className="mt-1 block text-[10px] text-[#b9b4a8] sm:text-[11px]">
+                    F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
       {!isSolo && players.length > 1 && localMatchPlayer?.reachedExit && onToggleSpectate && (
@@ -957,8 +982,17 @@ export function GameHUD({
             <button
               type="button"
               onClick={onToggleLanternMode}
-              aria-label="Cycle lantern: Off, Wide, Focused Beam (G)"
-              title="Cycle Lantern: Off / Wide / Focused Beam (G)"
+              data-tutorial="lantern"
+              aria-label={
+                torchEnabled
+                  ? `Turn lantern OFF (G). Current beam: ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}`
+                  : `Turn lantern ON (G). Starts OFF; will use ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'} beam`
+              }
+              title={
+                torchEnabled
+                  ? `Lantern ON (${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}) - press G, gamepad B or D-pad Up to turn OFF`
+                  : 'Lantern OFF (every run starts OFF) - press G, gamepad B, D-pad Up or this button to turn ON'
+              }
               className={`flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 text-xs font-medium transition-colors ${
                 !torchEnabled
                   ? 'border-white/10 bg-[#0e1014]/88 text-[#9ca3af]'
@@ -969,7 +1003,7 @@ export function GameHUD({
             >
               <Flashlight className="h-4 w-4" />
               <span className="hidden sm:inline">
-                {!torchEnabled ? 'Light Off (G)' : lanternMode === 'spot' ? 'Beam (G)' : 'Wide (G)'}
+                {!torchEnabled ? 'Lantern Off (G)' : lanternMode === 'spot' ? 'Beam On (G)' : 'Wide On (G)'}
               </span>
             </button>
 
@@ -1098,8 +1132,8 @@ export function GameHUD({
             className="pointer-events-auto rounded-lg border border-[#d4a037]/40 bg-[#0e1014]/88 px-4 py-2 text-xs text-[#f2ece1] hover:border-[#d4a037]"
           >
             {pointerLockFallback
-              ? 'Drag mouse or use Arrow keys to look - G Light / P toggle mouse look'
-              : 'Click here to lock mouse look - P toggle mouse look / F fullscreen'}
+              ? 'Drag or Arrow keys to look · P Mouse Look · F Fullscreen ON/OFF · Esc Exit Fullscreen'
+              : 'Click or double-click to toggle mouse look · P Mouse Look · F Fullscreen ON/OFF · Esc Exit Fullscreen'}
           </button>
         )}
       </div>
@@ -1151,7 +1185,10 @@ export function GameHUD({
       <div className="relative z-10 flex items-end justify-between gap-2 sm:gap-3">
         <div className="flex items-end gap-2 sm:gap-3">
           {!customLayout && joystickVisible && (
-            <div className="origin-bottom-left scale-[0.84] sm:scale-100 pl-8 pb-3 sm:pl-12 [@media(min-height:420px)]:pb-8 [@media(min-height:560px)]:pb-14">
+            <div
+              data-tutorial="joystick"
+              className="origin-bottom-left scale-[0.84] sm:scale-100 pl-8 pb-3 sm:pl-12 [@media(min-height:420px)]:pb-8 [@media(min-height:560px)]:pb-14"
+            >
               <VirtualSprintJoystick
                 variant="hud"
                 paused={paused}
@@ -1173,11 +1210,22 @@ export function GameHUD({
         <div className="pointer-events-auto origin-bottom-right scale-[0.9] sm:scale-100 flex items-end gap-2">
           {!customLayout && actionButtonsNode}
 
-          {!touchActive && (
-            <p className="hidden xl:block font-mono-tabular text-[11px] text-[#9ca3af] bg-[#0e1014]/80 px-3 py-2 rounded-md border border-white/10">
-              {isSolo
-                ? 'G Light - P Mouse Look - F Fullscreen - Q Flare - V Ping'
-                : 'G Light - P Mouse Look - F Fullscreen - Q Flare - V Ping - C Callouts - T Chat'}
+          {!touchActive && showCoachHints && (
+            <div className="hidden lg:flex flex-col items-end gap-0.5 rounded-md border border-white/10 bg-[#0e1014]/80 px-3 py-2 text-right font-mono-tabular text-[10px] leading-snug text-[#b9b4a8] xl:text-[11px]">
+              <span className="text-[#e6dfd1]">
+                F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen
+              </span>
+              <span>Double-click viewport also toggles Mouse Look</span>
+              <span className="hidden xl:inline">
+                {isSolo
+                  ? 'WASD Move · R/Shift Run · Space Jump · G Lantern ON/OFF · Q Flare · V Ping'
+                  : 'WASD Move · R/Shift Run · Space Jump · G Lantern ON/OFF · Q Flare · V Ping · C Callouts · T Chat'}
+              </span>
+            </div>
+          )}
+          {touchActive && showCoachHints && (
+            <p className="hidden sm:block rounded-md border border-white/10 bg-[#0e1014]/80 px-2.5 py-1.5 text-right text-[10px] leading-snug text-[#d2cec5]">
+              Joystick Move · Drag screen Look · Jump button · G / B Lantern ON/OFF
             </p>
           )}
         </div>

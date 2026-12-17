@@ -340,6 +340,8 @@ export interface PlayerSettings {
   autoFullscreen: boolean;
   /** Fewer animations and no victory particles (also useful for motion sensitivity). */
   reducedMotion: boolean;
+  /** Guided spotlight tour and first-time coach hints shown for new players. */
+  tutorialEnabled: boolean;
   proximityVoice: boolean;
   hudLayout: CustomHudLayout;
   quickChatMacros: QuickChatMacro[];
@@ -392,6 +394,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   showFps: false,
   autoFullscreen: true,
   reducedMotion: false,
+  tutorialEnabled: true,
   proximityVoice: true,
   hudLayout: cloneDefaultHudLayout(),
   quickChatMacros: cloneDefaultQuickChatMacros(),
@@ -691,6 +694,10 @@ export function loadSettings(
         typeof parsed.reducedMotion === 'boolean'
           ? parsed.reducedMotion
           : prefersReducedMotion(),
+      tutorialEnabled:
+        typeof parsed.tutorialEnabled === 'boolean'
+          ? parsed.tutorialEnabled
+          : DEFAULT_SETTINGS.tutorialEnabled,
       proximityVoice:
         typeof parsed.proximityVoice === 'boolean'
           ? parsed.proximityVoice

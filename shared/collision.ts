@@ -254,6 +254,145 @@ export function resolveMazeCollision(
   return { x, z, collided };
 }
 
+/**
+ * Resolves circle-vs-grid wall collisions only (no outer bounds clamping).
+ * Shared by the standard maze resolver and the gate-aware start resolver.
+ */
+function resolveTileCollisions(
+  maze: MazeDefinition,
+  targetX: number,
+  targetZ: number,
+  radius: number,
+  closedGateCoords?: ReadonlySet<string>,
+  minTileGz?: number,
+): { x: number; z: number; collided: boolean } {
+  const cs = maze.cellSize;
+  const halfW = (maze.width * cs) / 2;
+  const halfH = (maze.height * cs) / 2;
+  let x = targetX;
+  let z = targetZ;
+  let collided = false;
+
+  // Run two passes to prevent corner tunneling when sliding diagonally into two orthogonal walls
+  for (let pass = 0; pass < 2; pass++) {
+    const centerGrid = worldToGrid(maze, x, z);
+
+    for (let gz = centerGrid.z - 1; gz <= centerGrid.z + 1; gz++) {
+      if (minTileGz !== undefined && gz < minTileGz) continue;
+      for (let gx = centerGrid.x - 1; gx <= centerGrid.x + 1; gx++) {
+        if (!isWallTile(maze, gx, gz, closedGateCoords)) continue;
+
+        const tileMinX = gx * cs - halfW;
+        const tileMaxX = tileMinX + cs;
+        const tileMinZ = gz * cs - halfH;
+        const tileMaxZ = tileMinZ + cs;
+
+        const closestX = Math.max(tileMinX, Math.min(x, tileMaxX));
+        const closestZ = Math.max(tileMinZ, Math.min(z, tileMaxZ));
+
+        const dx = x - closestX;
+        const dz = z - closestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radius * radius) {
+          collided = true;
+          const dist = Math.sqrt(distSq);
+          if (dist > 1e-6) {
+            const overlap = radius - dist;
+            x += (dx / dist) * overlap;
+            z += (dz / dist) * overlap;
+          } else {
+            const penLeft = Math.abs(x - tileMinX);
+            const penRight = Math.abs(tileMaxX - x);
+            const penTop = Math.abs(z - tileMinZ);
+            const penBottom = Math.abs(tileMaxZ - z);
+            const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+            if (minPen === penLeft) x = tileMinX - radius;
+            else if (minPen === penRight) x = tileMaxX + radius;
+            else if (minPen === penTop) z = tileMinZ - radius;
+            else z = tileMaxZ + radius;
+          }
+        }
+      }
+    }
+  }
+
+  return { x, z, collided };
+}
+
+export interface StartPlazaCollisionOptions {
+  /** True once the starting gate has finished opening. */
+  gateOpen?: boolean;
+  /** True once everyone is inside and the starting gate is sealed. */
+  gateSealed?: boolean;
+  closedGateCoords?: ReadonlySet<string>;
+}
+
+/**
+ * Gate-aware collision for an active run:
+ * - Closed gate (countdown): player roams the full visual plaza up to the low
+ *   perimeter walls and the locked gate line.
+ * - Open gate: plaza and maze walkable area form one union, so players can walk
+ *   from any plaza corner through the entrance archway and back before sealing.
+ * - Sealed gate: normal maze collision (with the entrance listed as closed).
+ */
+export function resolveStartPlazaCollision(
+  maze: MazeDefinition,
+  targetX: number,
+  targetZ: number,
+  radius: number = PLAYER_RADIUS,
+  options: StartPlazaCollisionOptions = {},
+): { x: number; z: number; collided: boolean } {
+  if (options.gateSealed) {
+    return resolveMazeCollision(maze, targetX, targetZ, radius, options.closedGateCoords);
+  }
+  if (!options.gateOpen) {
+    return resolveLobbyCollision(maze, targetX, targetZ, radius);
+  }
+
+  const plaza = getLobbyPlazaBounds(maze);
+  const cs = maze.cellSize;
+  const halfW = (maze.width * cs) / 2;
+  const halfH = (maze.height * cs) / 2;
+  // Union of the full visual plaza and the normal maze envelope. Rows north of
+  // the maze (gz < 0, including the old exterior courtyard) are open plaza once
+  // the gate is open, so only tiles from the maze grid onward can collide.
+  const minX = Math.min(-halfW, plaza.minX) + radius;
+  const maxX = Math.max(halfW, plaza.maxX) - radius;
+  const minZ = Math.min(-halfH - cs * 2, plaza.minZ) + radius;
+  const maxZ = halfH + cs * 2 - radius;
+
+  let x = targetX;
+  let z = targetZ;
+  let collided = false;
+
+  const clampOuter = () => {
+    if (x < minX) {
+      x = minX;
+      collided = true;
+    } else if (x > maxX) {
+      x = maxX;
+      collided = true;
+    }
+    if (z < minZ) {
+      z = minZ;
+      collided = true;
+    } else if (z > maxZ) {
+      z = maxZ;
+      collided = true;
+    }
+  };
+
+  clampOuter();
+  const tiles = resolveTileCollisions(maze, x, z, radius, options.closedGateCoords, 0);
+  x = tiles.x;
+  z = tiles.z;
+  collided = collided || tiles.collided;
+  clampOuter();
+
+  return { x, z, collided };
+}
+
 export function distanceToExit(maze: MazeDefinition, x: number, z: number): number {
   const cs = maze.cellSize;
   const halfH = (maze.height * cs) / 2;

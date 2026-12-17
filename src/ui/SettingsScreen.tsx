@@ -12,7 +12,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { GraphicsQuality } from '../../shared/types.ts';
+import type { GraphicsQuality, LanternMode } from '../../shared/types.ts';
 import { GRAPHICS_PRESETS } from '../game/GameConfig.ts';
 import {
   AUDIO_DEFAULT_VALUES,
@@ -64,6 +64,7 @@ interface SettingsScreenProps {
   onUpdate: (next: PlayerSettings) => void;
   onTestMasterVolume?: () => void;
   onOpenHudEditor?: () => void;
+  onReplayTutorial?: () => void;
   onClose: () => void;
   backupProfile?: LocalProfile;
   backupCampaign?: CampaignProgress;
@@ -82,6 +83,7 @@ export function SettingsScreen({
   onUpdate,
   onTestMasterVolume,
   onOpenHudEditor,
+  onReplayTutorial,
   onClose,
   backupProfile,
   backupCampaign,
@@ -618,6 +620,39 @@ export function SettingsScreen({
               onChange={(v) => updateField('fov', v)}
             />
 
+            <div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">
+                Lantern Beam When ON (G / HUD button toggles ON and OFF)
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: 'wide', label: 'Wide Flood (16m)' },
+                    { id: 'spot', label: 'Focused Spot (30m)' },
+                  ] as { id: LanternMode; label: string }[]
+                ).map((item) => {
+                  const active = settings.defaultLanternMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => updateField('defaultLanternMode', item.id)}
+                      className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                        active
+                          ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
+                          : 'border-white/10 bg-[#0e1015] text-[#c6c1b8] hover:border-white/25'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#9ca3af]">
+                Every run starts with the lantern off. Press G (or the HUD light button) to switch it on with the beam chosen here.
+              </p>
+            </div>
+
             <SliderRow
               label="Lantern Brightness"
               value={settings.torchBrightness}
@@ -915,9 +950,28 @@ export function SettingsScreen({
                 checked={settings.reducedMotion}
                 onChange={(v) => updateField('reducedMotion', v)}
               />
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2">
+              <ToggleRow
+                label="Tutorial & Coach Hints"
+                checked={settings.tutorialEnabled}
+                onChange={(v) => updateField('tutorialEnabled', v)}
+              />
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2 sm:col-span-2">
+                <span className="text-[11px] leading-snug text-[#c6c1b8]">
+                  Guided spotlight tour (map, lantern, movement, look, fullscreen, tools). Turn off to hide every tutorial step and coach hint.
+                </span>
+                {onReplayTutorial && (
+                  <button
+                    type="button"
+                    onClick={onReplayTutorial}
+                    className="shrink-0 rounded-md border border-[#d4a037]/45 bg-[#1a160d] px-2.5 py-1 text-[11px] font-semibold text-[#f4c55b] hover:bg-[#d4a037]/20"
+                  >
+                    Replay tutorial
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2 sm:col-span-2">
                 <span className="text-xs text-[#c6c1b8]">
-                  Fullscreen (F toggle, Esc or double Back to exit)
+                  F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look
                 </span>
                 <button
                   type="button"

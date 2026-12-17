@@ -712,8 +712,7 @@ export function SurvivalHandbookModal({
                     )}
                   </div>
                   <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Press G to cycle the lantern: Off → Wide Flood (16m) → Focused Spot Beam (30m).
-                    Switch it off to navigate stealthily with natural ambient sight.
+                    Every run starts with the lantern OFF. Press G (or gamepad B / D-pad Up, or the HUD light button) to toggle it ON and OFF. Choose Wide Flood (16m) or Focused Spot Beam (30m) in Settings. Switch it off to navigate stealthily with natural ambient sight.
                   </p>
                   {onSelectLanternColor && (
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 text-[11px]">
@@ -880,9 +879,9 @@ export function SurvivalHandbookModal({
                       G
                     </kbd>
                     <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Cycle Lantern Light</span>
+                      <span className="font-semibold text-[#f2ece1]">Toggle Lantern Light</span>
                       <p className="text-[10px] text-[#4ad295]">
-                        Off → Wide 16m flood → Focused 30m spot beam
+                        Starts OFF - toggle ON / OFF using the Wide or Spot beam from Settings
                       </p>
                     </div>
                   </div>
@@ -1242,7 +1241,7 @@ export function SurvivalHandbookModal({
                       <div>
                         <span className="text-xs font-bold text-[#f2ece1]">Lantern Light [G]</span>
                         <p className="text-[10px] text-[#b8a88a]">
-                          Cycle Off → Wide 16m Flood → Focused 30m Spot Beam
+                          Starts OFF - toggle ON / OFF with your configured Wide or Spot beam
                         </p>
                       </div>
                     </div>
