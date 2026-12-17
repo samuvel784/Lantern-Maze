@@ -8,8 +8,10 @@ import {
   PLAYER_EYE_HEIGHT,
   PLAYER_RADIUS,
   countWallObstructions,
+  getExitBoardObstacle,
   getExitPlazaBounds,
   getLobbyPlazaBounds,
+  getStartBoardObstacle,
   gridToWorld,
   isAtExit,
   isInExitAlcove,
@@ -17,10 +19,12 @@ import {
   isInsideExitPlaza,
   isInsideLobbyPlaza,
   isWallTile,
+  resolveCameraObstruction,
   resolveLobbyCollision,
   resolveMazeCollision,
   resolveStartPlazaCollision,
 } from '../shared/collision.ts';
+import { CELEBRATION_DURATION_SECONDS, MATCH_AUTO_RETURN_MS } from '../shared/celebration.ts';
 import { MAZES, getMazeById } from '../shared/mazeData/index.ts';
 import {
   DEFAULT_MAZE_RULES,
@@ -56,11 +60,26 @@ import {
 import {
   MatchManager,
   MAX_PLAYERS_PER_MATCH,
+  sanitizeClientSessionId,
   sanitizeProceduralParams,
 } from '../server/matches/MatchManager.ts';
 import { getSpawnWorldPosition } from '../shared/spawns.ts';
 import { CHARACTER_IDS, isEmoteKind, sanitizeCharacterId } from '../shared/characters.ts';
 import { hasAcceptedCurrentTerms, recordTermsAcceptance } from '../src/storage/TermsStorage.ts';
+import {
+  COACH_HINT_SEEN_KEYS,
+  TUTORIAL_SEEN_KEY,
+  consumeReturningPlayerHintState,
+  hasSeenCoachHint,
+  hasSeenTutorial,
+  markCoachHintSeen,
+  markTutorialSeen,
+} from '../src/storage/HintStorage.ts';
+import {
+  consumeJustUpdatedBuild,
+  isUpdateAvailable,
+  parseBuildId,
+} from '../src/utils/appUpdate.ts';
 import {
   CONTACT_URL,
   DEVELOPER_NAME,
@@ -83,6 +102,7 @@ import {
 } from '../server/validation/inputValidation.ts';
 import {
   AudioManager,
+  FIREWORKS_MASTER_GAIN,
   FIREWORKS_SOUND_DURATION_MS,
   FIREWORKS_SOUND_SCHEDULE,
   LOBBY_MUSIC_URL,
@@ -2703,6 +2723,139 @@ async function run(): Promise<void> {
     assert.equal(internal.players.get('host')!.ready, false, 'ready flags are restored');
   });
 
+  // 39b. Reconnect/rejoin, kick integrity, rule-change position reset and co-op PB guard.
+  await test('A reconnecting player reclaims their live seat by session id; kicks are locked during a run and bans survive a socket change', () => {
+    const mm = new MatchManager();
+    const room = mm.createPrivateMatch(
+      'host',
+      'maze_001',
+      'Host',
+      0,
+      undefined,
+      { relicHunt: false },
+      undefined,
+      'session-host-0001',
+    );
+    assert.ok(room.ok && room.data?.roomCode);
+    const code = room.data!.roomCode!;
+    const joined = mm.joinPrivateMatch(
+      'guest',
+      code,
+      'Guest',
+      1,
+      undefined,
+      'session-guest-0001',
+    );
+    assert.ok(joined.ok);
+    mm.setReady('guest', true);
+    assert.ok(mm.startMatch('host').ok);
+
+    // Simulate a disconnect/refresh: the socket id disappears from the room.
+    const left = mm.leaveMatch('guest');
+    assert.equal(left?.snapshot?.status, 'playing');
+    assert.equal(
+      left!.snapshot!.players.find((p) => p.id === 'guest')!.connected,
+      false,
+      'seat is held while the player is disconnected',
+    );
+
+    // The new socket reclaims the same seat with a new socket id.
+    const rejoined = mm.rejoinMatch('guest-new-socket', code, 'session-guest-0001');
+    assert.equal(rejoined.ok, true, rejoined.error);
+    assert.equal(rejoined.data!.status, 'playing');
+    const reclaimed = rejoined.data!.players.find((p) => p.id === 'guest-new-socket');
+    assert.ok(reclaimed, 'seat is rebound to the new socket id');
+    assert.equal(reclaimed!.connected, true);
+    assert.equal(rejoined.data!.players.length, 2, 'no duplicate player created');
+
+    // A wrong session id cannot steal a seat.
+    const hijack = mm.rejoinMatch('intruder', code, 'session-wrong-0001');
+    assert.equal(hijack.ok, false);
+    assert.equal(hijack.code, 'REJOIN_FAILED');
+
+    // Host cannot kick a teammate once the run is live (winner/roster integrity).
+    const liveKick = mm.kickPlayer('host', 'guest-new-socket');
+    assert.equal(liveKick.ok, false);
+    assert.equal(liveKick.code, 'MATCH_IN_PROGRESS');
+
+    // In the waiting room the ban follows the client session, not just the socket id.
+    const lobby = new MatchManager();
+    const lroom = lobby.createPrivateMatch(
+      'h',
+      'maze_001',
+      'Host',
+      0,
+      undefined,
+      undefined,
+      undefined,
+      'session-host-0002',
+    );
+    const lcode = lroom.data!.roomCode!;
+    assert.ok(lobby.joinPrivateMatch('g', lcode, 'Guest', 1, undefined, 'session-guest-0002').ok);
+    assert.ok(lobby.kickPlayer('h', 'g').ok);
+    const banBypass = lobby.joinPrivateMatch(
+      'g-reconnected',
+      lcode,
+      'Guest',
+      1,
+      undefined,
+      'session-guest-0002',
+    );
+    assert.equal(banBypass.ok, false);
+    assert.equal(banBypass.code, 'BANNED', 'reconnecting with a new socket id does not clear the ban');
+
+    assert.ok(/^[A-Za-z0-9_-]{8,64}$/.test(sanitizeClientSessionId('session-ok-1234')));
+    assert.notEqual(sanitizeClientSessionId('<bad>'), '<bad>', 'invalid session ids are replaced');
+  });
+
+  await test('Changing lobby rules resets positions out of newly closed gates; waiting-room rematch starts the run', () => {
+    const mm = new MatchManager();
+    const room = mm.createPrivateMatch('host', 'maze_001', 'Host', 0, undefined, {
+      relicHunt: false,
+    });
+    const code = room.data!.roomCode!;
+    assert.ok(mm.joinPrivateMatch('guest', code, 'Guest', 1).ok);
+    const maze = getMazeById('maze_001')!;
+    const internal = (
+      mm as unknown as {
+        matches: Map<string, { players: Map<string, { position: { x: number; y: number; z: number } }> }>;
+      }
+    ).matches.get(room.data!.matchId)!;
+    // Move the guest away from spawn, then toggle Relic Hunt (closes gates).
+    internal.players.get('guest')!.position = { x: 999, y: 1.6, z: 999 };
+    const changed = mm.updateLobbyConfig('host', { rules: { relicHunt: true } });
+    assert.ok(changed.ok);
+    const guest = changed.data!.players.find((p) => p.id === 'guest')!;
+    const spawn = getSpawnWorldPosition(maze, guest.spawnIndex, PLAYER_EYE_HEIGHT);
+    assert.ok(Math.abs(guest.position.x - spawn.x) < 0.001, 'guest returned to spawn after rule change');
+    assert.ok(Math.abs(guest.position.z - spawn.z) < 0.001);
+
+    // Rematch on a room that already auto-returned to waiting still starts a run.
+    const waitingRematch = mm.rematch('host');
+    assert.equal(waitingRematch.ok, true, waitingRematch.error);
+    assert.equal(waitingRematch.data!.status, 'playing');
+  });
+
+  await test('Co-op shared squad time never overwrites personal or campaign bests', () => {
+    const storage = createMemoryStorage();
+    const profile = loadProfile(storage, 'CoopRunner');
+    const rec = recordProfileMatchCompletion(profile, 'maze_001', 95000, storage, {
+      recordPersonalBest: false,
+    });
+    assert.equal(rec.isNewBest, false);
+    assert.equal(rec.profile.matchesCompleted, 1, 'completion still counts');
+    assert.equal(rec.profile.personalBests['maze_001'], undefined, 'no personal best from shared time');
+
+    let campaign = loadCampaignProgress(storage);
+    const camp = recordCampaignCompletion(campaign, 'maze_001', 95000, storage, {
+      recordPersonalBest: false,
+    });
+    campaign = camp.progress;
+    assert.equal(camp.isNewBest, false);
+    assert.equal(campaign.bestTimesMs['maze_001'], undefined);
+    assert.ok(campaign.completedMapIds.includes('maze_001'), 'completion still unlocks the next level');
+  });
+
   // 40-44. Security hardening: invisible-character stripping, procedural whitelist,
   // WebRTC payload caps, per-IP attach limits and the ghost decompression cap.
   await test('Sanitizers strip bidi/zero-width spoofing and mask names normally', () => {
@@ -3271,6 +3424,14 @@ async function run(): Promise<void> {
     }
     assert.equal(getFireworksSoundWindowMs(), 3000);
     assert.ok(
+      FIREWORKS_MASTER_GAIN > 0.2 && FIREWORKS_MASTER_GAIN < 0.6,
+      'fireworks audio sits quietly behind Victory.mp3',
+    );
+    assert.ok(
+      audioSource.includes('FIREWORKS_MASTER_GAIN'),
+      'fireworks bus uses the lowered gain constant',
+    );
+    assert.ok(
       new Set(FIREWORKS_SOUND_SCHEDULE.map((cue) => cue.kind)).size >= 2,
       'fireworks show has distinct launch/boom/crackle cues',
     );
@@ -3395,6 +3556,276 @@ async function run(): Promise<void> {
     assert.equal(loadSettings(memory).tutorialEnabled, false, 'OFF is persisted');
     store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ tutorialEnabled: 'nope' }));
     assert.equal(loadSettings(memory).tutorialEnabled, true, 'invalid values fall back to ON');
+  });
+
+  await test('Guided tutorial and coach hints persist as one-time new-player hints', () => {
+    const makeStorage = (initial: Record<string, string> = {}) => {
+      const store = new Map<string, string>(Object.entries(initial));
+      return {
+        store,
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+      };
+    };
+
+    // Brand-new explorer: hints are eligible until explicitly seen.
+    const fresh = makeStorage();
+    assert.equal(consumeReturningPlayerHintState(fresh), false, 'new explorer gets the tour');
+    assert.equal(hasSeenTutorial(fresh), false);
+    assert.equal(hasSeenCoachHint('lobby', fresh), false);
+    assert.equal(hasSeenCoachHint('game', fresh), false);
+    markTutorialSeen(fresh);
+    markCoachHintSeen('lobby', fresh);
+    markCoachHintSeen('game', fresh);
+    assert.equal(hasSeenTutorial(fresh), true, 'dismissed tutorial stays seen');
+    assert.equal(hasSeenCoachHint('lobby', fresh), true, 'lobby hint stays seen');
+    assert.equal(hasSeenCoachHint('game', fresh), true, 'game hint stays seen');
+    assert.equal(consumeReturningPlayerHintState(fresh), true, 'returning explorer skips the tour');
+
+    // Existing player from before hint persistence: migrated to "already seen".
+    const legacy = makeStorage({
+      labyrinth_intro_seen_v1: 'true',
+      labyrinth_onboarding_done_v1: 'true',
+    });
+    assert.equal(
+      consumeReturningPlayerHintState(legacy),
+      true,
+      'existing players are not treated as brand new',
+    );
+    assert.equal(legacy.getItem(TUTORIAL_SEEN_KEY), 'true');
+    assert.equal(legacy.getItem(COACH_HINT_SEEN_KEYS.lobby), 'true');
+    assert.equal(legacy.getItem(COACH_HINT_SEEN_KEYS.game), 'true');
+
+    // Mid-onboarding new player still gets the tour after finishing onboarding.
+    const onboarding = makeStorage({ labyrinth_intro_seen_v1: 'true' });
+    assert.equal(
+      consumeReturningPlayerHintState(onboarding),
+      false,
+      'intro alone does not mark the tour as seen',
+    );
+
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const hudSource = readFileSync(new URL('../src/ui/GameHUD.tsx', import.meta.url), 'utf8');
+    const lobbySource = readFileSync(new URL('../src/ui/LobbyHub.tsx', import.meta.url), 'utf8');
+    assert.ok(
+      appSource.includes('consumeReturningPlayerHintState') &&
+        appSource.includes('markTutorialSeen') &&
+        hudSource.includes("hasSeenCoachHint('game')") &&
+        hudSource.includes("markCoachHintSeen('game')") &&
+        lobbySource.includes("hasSeenCoachHint('lobby')") &&
+        lobbySource.includes("markCoachHintSeen('lobby')"),
+      'App, lobby and HUD wire the persisted one-time hint state',
+    );
+  });
+
+  await test('Boards block players in lobby, start plaza and exit plaza, and the camera never passes through walls or boards', () => {
+    for (const maze of MAZES) {
+      const lobbyBoard = getStartBoardObstacle(maze, 'lobby');
+      const blockedLobby = resolveLobbyCollision(maze, lobbyBoard.x, lobbyBoard.z, PLAYER_RADIUS);
+      assert.equal(blockedLobby.collided, true, `${maze.id} lobby welcome board is solid`);
+      const distAfter = Math.hypot(blockedLobby.x - lobbyBoard.x, blockedLobby.z - lobbyBoard.z);
+      assert.ok(distAfter > 0.1, `${maze.id} player is pushed off the lobby board`);
+
+      const runBoard = getStartBoardObstacle(maze, 'run');
+      const blockedStart = resolveStartPlazaCollision(maze, runBoard.x, runBoard.z, PLAYER_RADIUS, {
+        gateOpen: false,
+      });
+      assert.equal(blockedStart.collided, true, `${maze.id} start board is solid in the plaza`);
+      const blockedOpen = resolveStartPlazaCollision(maze, runBoard.x, runBoard.z, PLAYER_RADIUS, {
+        gateOpen: true,
+      });
+      assert.equal(blockedOpen.collided, true, `${maze.id} start board stays solid once the gate opens`);
+
+      const exitBoard = getExitBoardObstacle(maze);
+      const blockedExit = resolveMazeCollision(maze, exitBoard.x, exitBoard.z, PLAYER_RADIUS);
+      assert.equal(blockedExit.collided, true, `${maze.id} exit results board is solid`);
+      const exitDist = Math.hypot(blockedExit.x - exitBoard.x, blockedExit.z - exitBoard.z);
+      assert.ok(exitDist > 0.1, `${maze.id} player is pushed off the exit board`);
+
+      // Find a wall tile with walkable cells on both sides: the camera boom
+      // from one side to the other must be pulled in front of the wall.
+      let checkedWall = false;
+      for (let gz = 1; gz < maze.height - 1 && !checkedWall; gz++) {
+        for (let gx = 1; gx < maze.width - 1 && !checkedWall; gx++) {
+          if (!isWallTile(maze, gx, gz)) continue;
+          if (isWallTile(maze, gx - 1, gz) || isWallTile(maze, gx + 1, gz)) continue;
+          const focus = gridToWorld(maze, { x: gx - 1, z: gz }, 1.5);
+          const desired = gridToWorld(maze, { x: gx + 1, z: gz }, 1.5);
+          const safe = resolveCameraObstruction(maze, focus, desired);
+          assert.equal(safe.blocked, true, `${maze.id} camera detects the wall`);
+          assert.ok(
+            Math.hypot(safe.x - focus.x, safe.z - focus.z) <
+              Math.hypot(desired.x - focus.x, desired.z - focus.z),
+            `${maze.id} camera clamps in front of the wall`,
+          );
+          checkedWall = true;
+        }
+      }
+      assert.ok(checkedWall, `${maze.id} has a testable wall crossing`);
+
+      const focus = { x: exitBoard.x + 1.4, y: 1.3, z: exitBoard.z };
+      const desired = { x: exitBoard.x - 1.4, y: 1.3, z: exitBoard.z };
+      const safeBoard = resolveCameraObstruction(maze, focus, desired, [exitBoard]);
+      assert.equal(safeBoard.blocked, true, `${maze.id} camera detects the exit board`);
+      assert.ok(
+        Math.hypot(safeBoard.x - focus.x, safeBoard.z - focus.z) <
+          Math.hypot(desired.x - focus.x, desired.z - focus.z),
+        `${maze.id} camera clamps in front of the board`,
+      );
+    }
+  });
+
+  // Auto-return keeps the squad together in the same waiting room after the
+  // full celebration timeout.
+  await test('Squad rooms auto-return to the same waiting room after the full celebration timeout', () => {
+    assert.equal(CELEBRATION_DURATION_SECONDS, 60);
+    assert.equal(MATCH_AUTO_RETURN_MS, 60_000);
+    const mm = new MatchManager();
+    const maze = getMazeById('maze_001')!;
+    const room = mm.createPrivateMatch('host', maze.id, 'Host', 0, undefined, { relicHunt: false });
+    assert.ok(room.ok);
+    const code = room.data!.roomCode!;
+    assert.ok(mm.joinPrivateMatch('guest', code, 'Guest', 1).ok);
+    mm.setReady('guest', true);
+    assert.ok(mm.startMatch('host').ok);
+    const internal = (
+      mm as unknown as {
+        matches: Map<string, { status: string; completedAt?: number; autoReturnAt?: number }>;
+      }
+    ).matches.get(room.data!.matchId)!;
+    internal.status = 'completed';
+    internal.completedAt = Date.now();
+    internal.autoReturnAt = internal.completedAt + MATCH_AUTO_RETURN_MS;
+
+    assert.equal(mm.expireAutoReturns(internal.autoReturnAt - 1).length, 0, 'stays celebrating before timeout');
+    const returned = mm.expireAutoReturns(internal.autoReturnAt);
+    assert.equal(returned.length, 1, 'auto-return fires once at timeout');
+    assert.equal(returned[0].status, 'waiting');
+    assert.equal(returned[0].roomCode, code, 'squad stays in the same room');
+    assert.equal(returned[0].players.length, 2, 'all squad members return together');
+    assert.equal(mm.expireAutoReturns(internal.autoReturnAt + 1).length, 0, 'auto-return is idempotent');
+  });
+
+  await test('Coach hints sit at the top-centre and auto-hide; tutorial boxes place and fall back safely', () => {
+    const hudSource = readFileSync(new URL('../src/ui/GameHUD.tsx', import.meta.url), 'utf8');
+    const lobbySource = readFileSync(new URL('../src/ui/LobbyHub.tsx', import.meta.url), 'utf8');
+    const tutorialSource = readFileSync(new URL('../src/ui/TutorialOverlay.tsx', import.meta.url), 'utf8');
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+
+    assert.ok(
+      !hudSource.includes('absolute inset-0 z-40 flex items-center justify-center'),
+      'start-plaza coach hint no longer sits at the exact screen centre',
+    );
+    assert.ok(hudSource.includes('coachHintVisible') && hudSource.includes('setTimeout'), 'game coach hint auto-hides');
+    assert.ok(
+      lobbySource.includes('coachHintVisible') &&
+        !lobbySource.includes('hidden max-w-[min(94vw,62rem)]') &&
+        lobbySource.includes('touchControlsMode'),
+      'lobby coach hint is always visible on every breakpoint and device',
+    );
+    assert.ok(
+      tutorialSource.includes('ResizeObserver') &&
+        tutorialSource.includes('getComputedStyle') &&
+        tutorialSource.includes('cardHeight') &&
+        tutorialSource.includes("style.display === 'none'"),
+      'tutorial overlay measures its card and detects missing/hidden targets',
+    );
+    assert.ok(
+      appSource.includes('finishCelebrationAutoReturn') &&
+        appSource.includes('finishCelebrationAutoReturn()') &&
+        appSource.includes('transitionCelebrationToVictory') &&
+        appSource.includes('returnToRoom()'),
+      'celebration keeps running while Continue opens results and auto-returns at timeout',
+    );
+    const serverSource = readFileSync(new URL('../server/networking/socketHandlers.ts', import.meta.url), 'utf8');
+    assert.ok(
+      serverSource.includes('expireAutoReturns') && serverSource.includes("emit('match:state'"),
+      'server broadcasts the auto-returned waiting room to the whole squad',
+    );
+  });
+
+  await test('App updates bypass stale caches and are detected automatically', () => {
+    assert.equal(parseBuildId({buildId: ' build-1 '}), 'build-1');
+    assert.equal(parseBuildId({buildId: ''}), null);
+    assert.equal(parseBuildId(null), null);
+    assert.equal(isUpdateAvailable('build-1', 'build-2'), true);
+    assert.equal(isUpdateAvailable('build-1', 'build-1'), false);
+    assert.equal(isUpdateAvailable('build-1', null), false);
+    assert.equal(isUpdateAvailable('dev', 'build-2'), false, 'dev never reloads');
+
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+    assert.equal(consumeJustUpdatedBuild('build-1', storage), false, 'first visit is not an update');
+    assert.equal(consumeJustUpdatedBuild('build-1', storage), false, 'same build is not an update');
+    assert.equal(consumeJustUpdatedBuild('build-2', storage), true, 'new build shows update notice once');
+    assert.equal(consumeJustUpdatedBuild('build-2', storage), false, 'notice is consumed once');
+
+    const viteSource = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
+    const headersSource = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+    const workerSource = readFileSync(new URL('../worker/src/index.ts', import.meta.url), 'utf8');
+    const mainSource = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const updateSource = readFileSync(new URL('../src/utils/appUpdate.ts', import.meta.url), 'utf8');
+
+    assert.ok(
+      viteSource.includes("globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}']") &&
+        !viteSource.includes('js,css,html'),
+      'index.html is not precached by the service worker',
+    );
+    assert.ok(
+      viteSource.includes('navigateFallback: null') &&
+        viteSource.includes("handler: 'NetworkFirst'") &&
+        viteSource.includes('version.json') &&
+        viteSource.includes('__BUILD_ID__') &&
+        viteSource.includes('skipWaiting: true') &&
+        viteSource.includes('clientsClaim: true'),
+      'service worker uses NetworkFirst navigation and emits a build version manifest',
+    );
+    assert.ok(
+      headersSource.includes('/index.html') &&
+        headersSource.includes('/version.json') &&
+        headersSource.includes('/sw.js') &&
+        headersSource.includes('no-store'),
+      'HTML shell, service worker and version manifest are never cached',
+    );
+    assert.ok(
+      workerSource.includes('noStoreAsset') &&
+        workerSource.includes('noCacheShell') &&
+        workerSource.includes("'Cache-Control'"),
+      'Cloudflare worker forces revalidation for shell/version responses',
+    );
+    assert.ok(
+      updateSource.includes('/version.json') &&
+        updateSource.includes("cache: 'no-store'") &&
+        updateSource.includes("addEventListener('visibilitychange'") &&
+        updateSource.includes('registration.update()'),
+      'client polls version.json on startup, resume, focus, online and interval',
+    );
+    assert.ok(
+      mainSource.includes('controllerchange') &&
+        mainSource.includes('notifyServiceWorkerUpdate') &&
+        !mainSource.includes('forceReloadForUpdate'),
+      'new service worker activation announces the update instead of reloading mid-match',
+    );
+    assert.ok(
+      updateSource.includes('notifyServiceWorkerUpdate') &&
+        updateSource.includes('workerUpdatePending'),
+      'a service-worker update stays pending until the app subscribes and applies it safely',
+    );
+    assert.ok(
+      appSource.includes('startAppUpdateWatcher') &&
+        appSource.includes('applyAppUpdate') &&
+        appSource.includes('New update ready') &&
+        appSource.includes('consumeJustUpdatedBuild'),
+      'App shows an update banner/notice and auto-applies updates when safe',
+    );
   });
 
   await test('Game metadata matches package.json and the static HTML shell', () => {

@@ -89,6 +89,7 @@ export function resolveLobbyCollision(
   targetX: number,
   targetZ: number,
   radius: number = PLAYER_RADIUS,
+  boardView: StartBoardView = 'lobby',
 ): { x: number; z: number; collided: boolean } {
   const plaza = getLobbyPlazaBounds(maze);
   const minX = plaza.minX + radius;
@@ -110,6 +111,12 @@ export function resolveLobbyCollision(
     collided = true;
   } else if (z > maxZ) {
     z = maxZ;
+    collided = true;
+  }
+  const board = resolveObstacles(x, z, radius, [getStartBoardObstacle(maze, boardView)]);
+  if (board.collided) {
+    x = board.x;
+    z = board.z;
     collided = true;
   }
   return { x, z, collided };
@@ -208,6 +215,231 @@ export function isInsideExitPlaza(
   );
 }
 
+/** A solid, rotated box obstacle on the ground plane (signboards, props). */
+export interface OrientedObstacle {
+  x: number;
+  z: number;
+  halfWidth: number;
+  halfDepth: number;
+  /** Three.js Y rotation, matching the rendered mesh group. */
+  yaw: number;
+}
+
+export type StartBoardView = 'lobby' | 'run';
+
+/** Solid footprint of the welcome / maze-briefing board, matching MazeRenderer. */
+export function getStartBoardObstacle(
+  maze: MazeDefinition,
+  view: StartBoardView = 'run',
+): OrientedObstacle {
+  const cs = maze.cellSize;
+  const centerStart = (maze.spawns[0]?.z ?? -1) >= 0;
+  const anchor = centerStart
+    ? gridToWorld(maze, { x: Math.floor(maze.width / 2), z: Math.floor(maze.height / 2) }, 0)
+    : gridToWorld(maze, maze.entranceGate, 0);
+  if (view === 'lobby') {
+    const gate = gridToWorld(maze, maze.entranceGate, 0);
+    const x = gate.x + cs * 1.45;
+    const z = gate.z - cs * 1.65;
+    const viewerZ = gate.z - cs * 1.5 + 3.4;
+    return {
+      x,
+      z,
+      halfWidth: 1.56,
+      halfDepth: 0.26,
+      yaw: Math.atan2(gate.x - x, viewerZ - z),
+    };
+  }
+  if (centerStart) {
+    return {
+      x: anchor.x + cs * 0.95,
+      z: anchor.z,
+      halfWidth: 1.56,
+      halfDepth: 0.26,
+      yaw: -Math.PI / 2,
+    };
+  }
+  return {
+    x: anchor.x + cs * 0.95,
+    z: anchor.z - cs * 1.15,
+    halfWidth: 1.56,
+    halfDepth: 0.26,
+    yaw: Math.PI,
+  };
+}
+
+/** Solid footprint of the exit leaderboard board, matching MazeRenderer. */
+export function getExitBoardObstacle(maze: MazeDefinition): OrientedObstacle {
+  const cs = maze.cellSize;
+  const plaza = getExitPlazaBounds(maze);
+  const gateWorld = gridToWorld(maze, maze.exitGate, 0);
+  return {
+    x: gateWorld.x + Math.min(plaza.width * 0.28, cs * 2.6),
+    z: plaza.minZ + Math.min(plaza.depth * 0.34, cs * 2.4),
+    halfWidth: 1.58,
+    halfDepth: 0.32,
+    yaw: Math.PI - 0.36,
+  };
+}
+
+/** Pushes a player circle out of one rotated box obstacle. */
+export function resolveObstacleCollision(
+  targetX: number,
+  targetZ: number,
+  radius: number,
+  obstacle: OrientedObstacle,
+): { x: number; z: number; collided: boolean } {
+  const cos = Math.cos(obstacle.yaw);
+  const sin = Math.sin(obstacle.yaw);
+  const dx = targetX - obstacle.x;
+  const dz = targetZ - obstacle.z;
+  // World -> local (inverse of Three.js Y rotation).
+  const lx = dx * cos - dz * sin;
+  const lz = dx * sin + dz * cos;
+  const hw = obstacle.halfWidth;
+  const hd = obstacle.halfDepth;
+  const closestX = Math.max(-hw, Math.min(lx, hw));
+  const closestZ = Math.max(-hd, Math.min(lz, hd));
+  let ox = lx - closestX;
+  let oz = lz - closestZ;
+  let distSq = ox * ox + oz * oz;
+  if (distSq >= radius * radius) {
+    return { x: targetX, z: targetZ, collided: false };
+  }
+
+  let pushX: number;
+  let pushZ: number;
+  if (distSq > 1e-9) {
+    const dist = Math.sqrt(distSq);
+    const overlap = radius - dist;
+    pushX = (ox / dist) * overlap;
+    pushZ = (oz / dist) * overlap;
+  } else {
+    // Centre is inside the box: escape through the nearest face.
+    const penLeft = lx + hw;
+    const penRight = hw - lx;
+    const penTop = lz + hd;
+    const penBottom = hd - lz;
+    const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+    if (minPen === penLeft) {
+      pushX = -(penLeft + radius);
+      pushZ = 0;
+    } else if (minPen === penRight) {
+      pushX = penRight + radius;
+      pushZ = 0;
+    } else if (minPen === penTop) {
+      pushX = 0;
+      pushZ = -(penTop + radius);
+    } else {
+      pushX = 0;
+      pushZ = penBottom + radius;
+    }
+  }
+  // Local -> world.
+  const wx = pushX * cos + pushZ * sin;
+  const wz = -pushX * sin + pushZ * cos;
+  return { x: targetX + wx, z: targetZ + wz, collided: true };
+}
+
+export function resolveObstacles(
+  targetX: number,
+  targetZ: number,
+  radius: number,
+  obstacles: readonly OrientedObstacle[],
+): { x: number; z: number; collided: boolean } {
+  let x = targetX;
+  let z = targetZ;
+  let collided = false;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const obstacle of obstacles) {
+      const res = resolveObstacleCollision(x, z, radius, obstacle);
+      if (res.collided) {
+        x = res.x;
+        z = res.z;
+        collided = true;
+      }
+    }
+  }
+  return { x, z, collided };
+}
+
+/**
+ * Clamps a third-person / orbit camera candidate so the horizontal line from
+ * the focus point never passes through solid maze walls, perimeter bounds or
+ * board obstacles. Returns the safe position along the focus -> desired boom.
+ */
+export function resolveCameraObstruction(
+  maze: MazeDefinition,
+  focus: Vec3,
+  desired: Vec3,
+  obstacles: readonly OrientedObstacle[] = [],
+  radius = 0.28,
+): Vec3 & { blocked: boolean } {
+  const dx = desired.x - focus.x;
+  const dz = desired.z - focus.z;
+  const horizontalDist = Math.hypot(dx, dz);
+  if (horizontalDist < 1e-4) {
+    return { ...desired, blocked: false };
+  }
+  const cs = maze.cellSize;
+  const halfW = (maze.width * cs) / 2;
+  const halfH = (maze.height * cs) / 2;
+  const steps = Math.max(1, Math.ceil(horizontalDist / 0.14));
+  const blockedAt = (x: number, z: number): boolean => {
+    // Lobby / exit plazas are open walkable ground without wall tiles.
+    const gx = Math.floor((x + halfW) / cs);
+    const gz = Math.floor((z + halfH) / cs);
+    const insideMazeGrid = gx >= 0 && gx < maze.width && gz >= 0 && gz < maze.height;
+    if (insideMazeGrid) {
+      const tileMinX = gx * cs - halfW;
+      const tileMinZ = gz * cs - halfH;
+      const closestX = Math.max(tileMinX, Math.min(x, tileMinX + cs));
+      const closestZ = Math.max(tileMinZ, Math.min(z, tileMinZ + cs));
+      const ddx = x - closestX;
+      const ddz = z - closestZ;
+      if (ddx * ddx + ddz * ddz < radius * radius && isWallTile(maze, gx, gz)) {
+        return true;
+      }
+    }
+    for (const obstacle of obstacles) {
+      const cos = Math.cos(obstacle.yaw);
+      const sin = Math.sin(obstacle.yaw);
+      const ox = x - obstacle.x;
+      const oz = z - obstacle.z;
+      const lx = ox * cos - oz * sin;
+      const lz = ox * sin + oz * cos;
+      const cx = Math.max(-obstacle.halfWidth, Math.min(lx, obstacle.halfWidth));
+      const cz = Math.max(-obstacle.halfDepth, Math.min(lz, obstacle.halfDepth));
+      const ddx = lx - cx;
+      const ddz = lz - cz;
+      if (ddx * ddx + ddz * ddz < radius * radius) return true;
+    }
+    return false;
+  };
+
+  // March along the whole boom, not just the endpoint: the camera can end in
+  // open space on the far side of a wall or board.
+  let firstBlocked = -1;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    if (blockedAt(focus.x + dx * t, focus.z + dz * t)) {
+      firstBlocked = t;
+      break;
+    }
+  }
+  if (firstBlocked < 0) {
+    return { ...desired, blocked: false };
+  }
+  const pulledIn = (firstBlocked * horizontalDist - 0.14) / horizontalDist;
+  const t = Math.max(0.02, Math.min(firstBlocked - 0.04, pulledIn));
+  return {
+    x: focus.x + dx * t,
+    y: focus.y + (desired.y - focus.y) * t,
+    z: focus.z + dz * t,
+    blocked: true,
+  };
+}
+
 /**
  * Returns true if (gx, gz) is a solid wall tile.
  * Entrances and exits are open unless listed in closedGateCoords (e.g. sealed Relic Hunt gate).
@@ -300,6 +532,12 @@ export function resolveMazeCollision(
         }
       }
     }
+    const board = resolveObstacles(x, z, radius, [getExitBoardObstacle(maze)]);
+    if (board.collided) {
+      x = board.x;
+      z = board.z;
+      collided = true;
+    }
     return { x, z, collided };
   }
 
@@ -367,6 +605,12 @@ export function resolveMazeCollision(
     }
   }
 
+  const board = resolveObstacles(x, z, radius, [getStartBoardObstacle(maze, 'run')]);
+  if (board.collided) {
+    x = board.x;
+    z = board.z;
+    collided = true;
+  }
   return { x, z, collided };
 }
 
@@ -463,7 +707,7 @@ export function resolveStartPlazaCollision(
     return resolveMazeCollision(maze, targetX, targetZ, radius, options.closedGateCoords);
   }
   if (!options.gateOpen) {
-    return resolveLobbyCollision(maze, targetX, targetZ, radius);
+    return resolveLobbyCollision(maze, targetX, targetZ, radius, 'run');
   }
 
   const plaza = getLobbyPlazaBounds(maze);
@@ -504,6 +748,15 @@ export function resolveStartPlazaCollision(
   x = tiles.x;
   z = tiles.z;
   collided = collided || tiles.collided;
+  const boards = resolveObstacles(x, z, radius, [
+    getStartBoardObstacle(maze, 'run'),
+    getExitBoardObstacle(maze),
+  ]);
+  if (boards.collided) {
+    x = boards.x;
+    z = boards.z;
+    collided = true;
+  }
   clampOuter();
 
   return { x, z, collided };

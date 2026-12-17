@@ -398,11 +398,23 @@ export interface ClientToServerEvents {
       characterId?: string;
       proceduralParams?: ProceduralMazeParams;
       rules?: Partial<MazeRuleConfig>;
+      /** Opaque per-tab session id used to reclaim this seat after a reconnect or refresh. */
+      clientSessionId?: string;
     },
     ack: (res: ActionAck<MatchRoomSnapshot>) => void,
   ) => void;
   'lobby:joinPrivate': (
-    payload: { roomCode: string; displayName: string; colorIndex?: number; characterId?: string },
+    payload: {
+      roomCode: string;
+      displayName: string;
+      colorIndex?: number;
+      characterId?: string;
+      clientSessionId?: string;
+    },
+    ack: (res: ActionAck<MatchRoomSnapshot>) => void,
+  ) => void;
+  'lobby:rejoin': (
+    payload: { roomCode: string; clientSessionId: string },
     ack: (res: ActionAck<MatchRoomSnapshot>) => void,
   ) => void;
   'lobby:selectMaze': (

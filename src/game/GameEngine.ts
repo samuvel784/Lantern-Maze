@@ -7,7 +7,10 @@ import {
   isAtExit,
   isInExitAlcove,
   isInStartingCourtyard,
+  getExitBoardObstacle,
+  getStartBoardObstacle,
   isInsideExitPlaza,
+  resolveCameraObstruction,
   resolveLobbyCollision,
   worldToGrid,
 } from '../../shared/collision.ts';
@@ -192,6 +195,7 @@ export class GameEngine {
   private paused = false;
   private readonly padPrevButtons: boolean[] = [];
   private lastPadPollMs = 0;
+  private padIndex: number | null = null;
   private readonly closedGatesScratch = new Set<string>();
   private readonly entranceGateWorld = new THREE.Vector3();
   private gateIntroRemainingMs = 0;
@@ -301,6 +305,7 @@ export class GameEngine {
   private ghostAvatar: ExplorerAvatar | null = null;
   private ghostSamples: GhostSample[] = [];
   private nextGhostSampleAtMs = 0;
+  private ghostSampleIntervalMs = 100;
   private recordedSplits: SplitTelemetryItem[] = [];
   private readonly recordedSplitIds = new Set<string>();
   private readonly splitTimesMap: Record<string, number> = {};
@@ -1241,6 +1246,27 @@ export class GameEngine {
     );
   }
 
+  /** Safe lobby orbit camera position, clamped in front of walls and the board. */
+  private computeLobbyCameraPosition(dist: number, elapsed = 0): { x: number; y: number; z: number } {
+    const clampedPitch = Math.max(-0.28, this.dioramaOrbitPitch);
+    const cosPitch = Math.cos(clampedPitch);
+    const focus = { x: this.lobbyPlayerX, y: 1.25, z: this.lobbyPlayerZ };
+    const desired = {
+      x: this.lobbyPlayerX + Math.sin(this.dioramaOrbitYaw) * cosPitch * dist,
+      y: Math.max(
+        0.35,
+        1.32 + Math.sin(clampedPitch) * dist + Math.sin(elapsed * 0.7) * 0.015,
+      ),
+      z: this.lobbyPlayerZ + Math.cos(this.dioramaOrbitYaw) * cosPitch * dist,
+    };
+    if (!this.activeMaze) return desired;
+    const safe = resolveCameraObstruction(this.activeMaze, focus, desired, [
+      getStartBoardObstacle(this.activeMaze, 'lobby'),
+      getExitBoardObstacle(this.activeMaze),
+    ]);
+    return { x: safe.x, y: safe.y, z: safe.z };
+  }
+
   resetLobbyDioramaView(): void {
     this.dioramaTargetYaw = 0;
     this.dioramaTargetPitch = 0.14;
@@ -1310,13 +1336,8 @@ export class GameEngine {
       );
       const camAspect = this.sceneManager.camera.aspect || 1;
       const dist = camAspect < 0.9 ? Math.min(4.4, 3.35 / Math.max(0.76, camAspect)) : 3.35;
-      const clampedOrbPitch = Math.max(-0.28, this.dioramaOrbitPitch);
-      const cosPitch = Math.cos(clampedOrbPitch);
-      this.sceneManager.camera.position.set(
-        this.lobbyPlayerX + Math.sin(this.dioramaOrbitYaw) * cosPitch * dist,
-        Math.max(0.35, 1.32 + Math.sin(clampedOrbPitch) * dist),
-        this.lobbyPlayerZ + Math.cos(this.dioramaOrbitYaw) * cosPitch * dist,
-      );
+      const camPos = this.computeLobbyCameraPosition(dist);
+      this.sceneManager.camera.position.set(camPos.x, camPos.y, camPos.z);
       this.sceneManager.camera.lookAt(this.lobbyPlayerX, 1.25, this.lobbyPlayerZ);
       this.lobbyFrontLight.visible = true;
       this.lobbyFrontLight.position.set(
@@ -1473,6 +1494,7 @@ export class GameEngine {
     Object.keys(this.splitTimesMap).forEach((k) => delete this.splitTimesMap[k]);
     this.ghostSamples = [];
     this.nextGhostSampleAtMs = 100;
+    this.ghostSampleIntervalMs = 100;
 
     this.localWorldState = opts.initialWorldState
       ? structuredClone(opts.initialWorldState)
@@ -2217,15 +2239,25 @@ export class GameEngine {
   /** Polls the first connected gamepad: sticks move/look, face buttons trigger actions. */
   private pollGamepad(): void {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
-    // getGamepads() can allocate; 10 Hz is plenty for input and saves phone work.
+    // Without a controller, only scan getGamepads() at 10 Hz to save phone work.
+    // Once a pad is connected, poll every frame so quick button taps are not lost.
     const nowMs = performance.now();
-    if (nowMs - this.lastPadPollMs < 100) return;
-    this.lastPadPollMs = nowMs;
     let pad: Gamepad | null = null;
-    for (const candidate of navigator.getGamepads()) {
-      if (candidate) {
-        pad = candidate;
-        break;
+    if (this.padIndex !== null) {
+      pad = navigator.getGamepads()[this.padIndex] ?? null;
+      if (!pad) this.padIndex = null;
+    }
+    if (!pad) {
+      if (nowMs - this.lastPadPollMs < 100) return;
+      this.lastPadPollMs = nowMs;
+      const pads = navigator.getGamepads();
+      for (let i = 0; i < pads.length; i++) {
+        const candidate = pads[i];
+        if (candidate) {
+          pad = candidate;
+          this.padIndex = candidate.index;
+          break;
+        }
       }
     }
     if (!pad) {
@@ -2343,9 +2375,19 @@ export class GameEngine {
     const desiredY = pos.y + 2.0;
     const camera = this.sceneManager.camera;
     const blend = 1 - Math.exp(-9 * dt);
-    camera.position.x += (desiredX - camera.position.x) * blend;
-    camera.position.y += (desiredY - camera.position.y) * blend;
-    camera.position.z += (desiredZ - camera.position.z) * blend;
+    const candidate = {
+      x: camera.position.x + (desiredX - camera.position.x) * blend,
+      y: camera.position.y + (desiredY - camera.position.y) * blend,
+      z: camera.position.z + (desiredZ - camera.position.z) * blend,
+    };
+    const focus = { x: pos.x, y: pos.y + 1.1, z: pos.z };
+    const safe = this.activeMaze
+      ? resolveCameraObstruction(this.activeMaze, focus, candidate, [
+          getStartBoardObstacle(this.activeMaze, 'run'),
+          getExitBoardObstacle(this.activeMaze),
+        ])
+      : candidate;
+    camera.position.set(safe.x, safe.y, safe.z);
     camera.lookAt(pos.x, pos.y + 1.1, pos.z);
   }
 
@@ -2779,16 +2821,11 @@ export class GameEngine {
         );
         const aspect = this.sceneManager.camera.aspect || 1;
         const dist = aspect < 0.9 ? Math.min(4.4, 3.35 / Math.max(0.76, aspect)) : 3.35;
-        const clampedOrbPitch = Math.max(-0.28, this.dioramaOrbitPitch);
-        const cosPitch = Math.cos(clampedOrbPitch);
-        const camX = this.lobbyPlayerX + Math.sin(this.dioramaOrbitYaw) * cosPitch * dist;
-        const camZ = this.lobbyPlayerZ + Math.cos(this.dioramaOrbitYaw) * cosPitch * dist;
-        const camY = Math.max(
-          0.35,
-          1.32 + Math.sin(clampedOrbPitch) * dist + Math.sin(elapsed * 0.7) * 0.015,
-        );
+        const camPos = this.computeLobbyCameraPosition(dist, elapsed);
+        const camX = camPos.x;
+        const camZ = camPos.z;
         const skyLookBoost = Math.max(0, -this.dioramaOrbitPitch - 0.22) * 4.4;
-        this.sceneManager.camera.position.set(camX, camY, camZ);
+        this.sceneManager.camera.position.set(camPos.x, camPos.y, camPos.z);
         this.sceneManager.camera.lookAt(
           this.lobbyPlayerX,
           1.25 + skyLookBoost,
@@ -2920,12 +2957,14 @@ export class GameEngine {
               this.playerController.position.z,
               (name, timeMs) => this.callbacks.onRivalFinished?.(name, timeMs),
             );
-            if (
-              this.activeRules.ghostEnabled &&
-              soloElapsed >= this.nextGhostSampleAtMs &&
-              this.ghostSamples.length < 7200
-            ) {
-              this.nextGhostSampleAtMs = soloElapsed + 100;
+            if (this.activeRules.ghostEnabled && soloElapsed >= this.nextGhostSampleAtMs) {
+              // Keep the ghost going on very long runs by halving the stored
+              // resolution instead of silently stopping the recording at 12 min.
+              if (this.ghostSamples.length >= 7200) {
+                this.ghostSamples = this.ghostSamples.filter((_, index) => index % 2 === 0);
+                this.ghostSampleIntervalMs = Math.min(2000, this.ghostSampleIntervalMs * 2);
+              }
+              this.nextGhostSampleAtMs = soloElapsed + this.ghostSampleIntervalMs;
               this.ghostSamples.push({
                 t: Math.round(soloElapsed),
                 x: Number(this.playerController.position.x.toFixed(2)),

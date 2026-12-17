@@ -144,6 +144,29 @@ export default {
       return res;
     }
 
+    const noStoreAsset =
+      url.pathname === '/sw.js' || url.pathname === '/version.json';
+    const acceptsHtml = request.headers.get('Accept')?.includes('text/html') ?? false;
+    const isSpaNavigation =
+      request.method === 'GET' &&
+      acceptsHtml &&
+      !/\.[a-z0-9]+$/i.test(url.pathname);
+    const noCacheShell =
+      url.pathname === '/' ||
+      url.pathname === '/index.html' ||
+      url.pathname === '/manifest.webmanifest' ||
+      isSpaNavigation;
+    if (noStoreAsset || noCacheShell) {
+      const res = await env.ASSETS.fetch(request);
+      const out = new Response(res.body, res);
+      out.headers.set(
+        'Cache-Control',
+        noStoreAsset ? 'no-store' : 'no-cache, must-revalidate',
+      );
+      if (noStoreAsset) out.headers.set('Pragma', 'no-cache');
+      return out;
+    }
+
     // Everything else is the game itself.
     return env.ASSETS.fetch(request);
   },

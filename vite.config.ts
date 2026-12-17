@@ -5,14 +5,28 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const rootDir = import.meta.dirname;
+const packageJson = JSON.parse(
+  fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8'),
+) as {version: string};
+// Unique per build so every deploy can be detected even when the commit is the same.
+const buildId =
+  process.env.BUILD_ID ||
+  `${(process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || 'local').slice(0, 7)}-${Date.now().toString(36)}`;
+const builtAt = new Date().toISOString();
+
 export default defineConfig(() => {
   return {
+    define: {
+      __BUILD_ID__: JSON.stringify(buildId),
+      __APP_VERSION__: JSON.stringify(packageJson.version),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['apple-touch-icon.png', 'icon.svg'],
+        includeAssets: ['apple-touch-icon.png', 'icon.svg', 'offline.html'],
         manifest: {
           id: '/',
           name: 'Lantern Maze',
@@ -55,11 +69,57 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/health/],
+          // Never precache index.html: the page shell must come from the network
+          // so a deploy always points at the newest hashed JS/CSS bundle.
+          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          navigateFallback: null,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'lantern-pages-v1',
+                networkTimeoutSeconds: 4,
+                expiration: {maxEntries: 8},
+                cacheableResponse: {statuses: [0, 200]},
+                // A brand-new visitor with no connection still gets a friendly
+                // offline page instead of the browser's error screen.
+                precacheFallback: {fallbackURL: 'offline.html'},
+              },
+            },
+          ],
         },
         devOptions: { enabled: false },
       }),
+      // Writes a tiny no-store version manifest used by the client update watcher.
+      {
+        name: 'emit-version-json',
+        apply: 'build',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'version.json',
+            source: JSON.stringify(
+              {version: packageJson.version, buildId, builtAt},
+              null,
+              2,
+            ),
+          });
+        },
+      },
+      // The Cloudflare Web Analytics beacon rejects localhost origins (CORS),
+      // which fills the dev console with errors. Keep it in production builds
+      // only; the production CSP already allow-lists it.
+      {
+        name: 'strip-cloudflare-beacon-in-dev',
+        apply: 'serve',
+        transformIndexHtml(html: string) {
+          return html.replace(/\s*<!-- Cloudflare Web Analytics:[\s\S]*?<\/script>/, '');
+        },
+      },
       // Copies src/assets into dist/ so root-relative asset URLs resolve in production.
       {
         name: 'copy-unbundled-src-assets',

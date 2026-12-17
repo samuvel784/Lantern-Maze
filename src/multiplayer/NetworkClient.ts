@@ -18,6 +18,68 @@ import type {
 
 export type TypedClientSocket = GameSocket<ServerToClientEvents, ClientToServerEvents>;
 
+const CLIENT_SESSION_KEY = 'labyrinth_mp_session_v1';
+const RESUME_ROOM_KEY = 'labyrinth_mp_resume_v1';
+
+function readSessionStorage(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionStorage(key: string, value: string | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable: rejoin simply falls back to an in-memory session id.
+  }
+}
+
+let memorySessionId: string | null = null;
+
+/** Stable per-tab id that survives refreshes, used to reclaim a squad seat. */
+export function getClientSessionId(): string {
+  const stored = readSessionStorage(CLIENT_SESSION_KEY);
+  if (stored && /^[A-Za-z0-9_-]{8,64}$/.test(stored)) return stored;
+  let next = memorySessionId;
+  if (!next) {
+    next =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    memorySessionId = next;
+  }
+  writeSessionStorage(CLIENT_SESSION_KEY, next);
+  return next;
+}
+
+interface SavedRoom {
+  roomCode: string;
+  clientSessionId: string;
+}
+
+function loadSavedRoom(): SavedRoom | null {
+  const raw = readSessionStorage(RESUME_ROOM_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SavedRoom>;
+    if (
+      typeof parsed.roomCode === 'string' &&
+      typeof parsed.clientSessionId === 'string' &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(parsed.clientSessionId)
+    ) {
+      return { roomCode: parsed.roomCode, clientSessionId: parsed.clientSessionId };
+    }
+  } catch {
+    // Corrupt resume entry: drop it.
+  }
+  return null;
+}
+
 export interface NetworkCallbacks {
   onConnectionChange: (connected: boolean, reason?: string) => void;
   onMatchState: (snapshot: MatchRoomSnapshot) => void;
@@ -72,6 +134,9 @@ export class NetworkClient {
 
     socket.on('connect', () => {
       this.callbacks?.onConnectionChange(true);
+      // A refresh or network blip gives us a new socket id; reclaim the squad
+      // seat (waiting room, live run or victory screen) if we still have one.
+      void this.tryRejoinSavedRoom();
     });
 
     socket.on('disconnect', (reason) => {
@@ -90,8 +155,14 @@ export class NetworkClient {
     socket.on('match:playerMoved', (payload) => this.callbacks?.onPlayerMoved(payload));
     socket.on('match:playerExited', (payload) => this.callbacks?.onPlayerExited(payload));
     socket.on('match:victory', (snapshot) => this.callbacks?.onVictory(snapshot));
-    socket.on('match:closed', (payload) => this.callbacks?.onMatchClosed?.(payload));
-    socket.on('lobby:kicked', (payload) => this.callbacks?.onLobbyKicked?.(payload));
+    socket.on('match:closed', (payload) => {
+      this.clearSavedRoom();
+      this.callbacks?.onMatchClosed?.(payload);
+    });
+    socket.on('lobby:kicked', (payload) => {
+      this.clearSavedRoom();
+      this.callbacks?.onLobbyKicked?.(payload);
+    });
     socket.on('lobby:notice', (payload) => this.callbacks?.onLobbyNotice?.(payload));
     socket.on('match:callout', (callout) => this.callbacks?.onQuickCallout?.(callout));
     socket.on('chat:message', (msg) => this.callbacks?.onChatMessage(msg));
@@ -111,6 +182,39 @@ export class NetworkClient {
 
   isConnected(): boolean {
     return Boolean(this.socket?.connected);
+  }
+
+  private saveRoom(roomCode: string | undefined): void {
+    if (!roomCode) return;
+    const entry: SavedRoom = { roomCode, clientSessionId: getClientSessionId() };
+    writeSessionStorage(RESUME_ROOM_KEY, JSON.stringify(entry));
+  }
+
+  clearSavedRoom(): void {
+    writeSessionStorage(RESUME_ROOM_KEY, null);
+  }
+
+  private async tryRejoinSavedRoom(): Promise<void> {
+    const saved = loadSavedRoom();
+    if (!saved) return;
+    const res = await this.emitWithTimeout<MatchRoomSnapshot>((done) => {
+      this.socket?.emit(
+        'lobby:rejoin',
+        { roomCode: saved.roomCode, clientSessionId: saved.clientSessionId },
+        (reply) => done(reply ?? { ok: false, error: 'No server response.' }),
+      );
+    }, 6000);
+    if (!res.ok) {
+      if (
+        res.code === 'ROOM_NOT_FOUND' ||
+        res.code === 'REJOIN_FAILED' ||
+        res.code === 'BANNED' ||
+        res.code === 'INVALID_CODE' ||
+        res.code === 'BAD_PAYLOAD'
+      ) {
+        this.clearSavedRoom();
+      }
+    }
   }
 
   private emitWithTimeout<T>(
@@ -159,11 +263,23 @@ export class NetworkClient {
     rules?: Partial<MazeRuleConfig>,
     characterId?: string,
   ): Promise<ActionAck<MatchRoomSnapshot>> {
+    const clientSessionId = getClientSessionId();
     return this.emitWithTimeout((done) => {
       this.socket?.emit(
         'lobby:createPrivate',
-        { mazeId, displayName, colorIndex, characterId, proceduralParams, rules },
-        done,
+        {
+          mazeId,
+          displayName,
+          colorIndex,
+          characterId,
+          proceduralParams,
+          rules,
+          clientSessionId,
+        },
+        (res) => {
+          if (res?.ok && res.data?.roomCode) this.saveRoom(res.data.roomCode);
+          done(res ?? { ok: false, error: 'No server response.' });
+        },
       );
     });
   }
@@ -174,8 +290,16 @@ export class NetworkClient {
     colorIndex?: number,
     characterId?: string,
   ): Promise<ActionAck<MatchRoomSnapshot>> {
+    const clientSessionId = getClientSessionId();
     return this.emitWithTimeout((done) => {
-      this.socket?.emit('lobby:joinPrivate', { roomCode, displayName, colorIndex, characterId }, done);
+      this.socket?.emit(
+        'lobby:joinPrivate',
+        { roomCode, displayName, colorIndex, characterId, clientSessionId },
+        (res) => {
+          if (res?.ok && res.data?.roomCode) this.saveRoom(res.data.roomCode);
+          done(res ?? { ok: false, error: 'No server response.' });
+        },
+      );
     });
   }
 
@@ -243,6 +367,8 @@ export class NetworkClient {
   }
 
   leaveMatch(): Promise<void> {
+    // Leaving on purpose must not trigger an auto-rejoin on the next connect.
+    this.clearSavedRoom();
     return new Promise((resolve) => {
       const socket = this.socket;
       if (!socket || !socket.connected) {

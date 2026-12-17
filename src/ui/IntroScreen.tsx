@@ -27,7 +27,7 @@ export function IntroScreen({ onContinue, onSkip }: IntroScreenProps) {
         </div>
 
         {/* Cinematic Scroll Content */}
-        <div className="flex-1 overflow-y-auto space-y-4 pr-1 text-sm sm:text-base leading-relaxed text-[#dcd6cb]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto space-y-4 pr-1 text-sm sm:text-base leading-relaxed text-[#dcd6cb]">
           <p className="font-serif italic text-[#f2ece1]">
             Beyond the familiar roads lie vast labyrinths built across forgotten landscapes.
           </p>

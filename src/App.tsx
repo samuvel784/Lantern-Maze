@@ -79,6 +79,7 @@ import { MazeBriefingModal } from './ui/MazeBriefingModal.tsx';
 import { clearInviteCodeFromUrl, readInviteCodeFromUrl } from './utils/invite.ts';
 import { isEmoteKind, type EmoteKind } from '../shared/characters.ts';
 import { buildMazeBriefing } from '../shared/storyLevels.ts';
+import { CELEBRATION_DURATION_SECONDS } from '../shared/celebration.ts';
 import { loadGhostTrace, resetGhostTraces } from './storage/GhostStorage.ts';
 import {
   loadProceduralCompletions,
@@ -88,6 +89,17 @@ import {
   weeklyWeekKeyFromMazeId,
 } from './storage/ChallengeStorage.ts';
 import { hasAcceptedCurrentTerms, recordTermsAcceptance } from './storage/TermsStorage.ts';
+import {
+  consumeReturningPlayerHintState,
+  markTutorialSeen,
+} from './storage/HintStorage.ts';
+import {
+  APP_VERSION,
+  applyAppUpdate,
+  consumeJustUpdatedBuild,
+  startAppUpdateWatcher,
+  subscribeToAppUpdate,
+} from './utils/appUpdate.ts';
 import { SplashLoadingScreen } from './ui/SplashLoadingScreen.tsx';
 import { VictoryCelebrationBanner } from './ui/VictoryCelebrationBanner.tsx';
 import {
@@ -133,7 +145,6 @@ interface VictoryState {
   firstWin?: boolean;
 }
 
-const CELEBRATION_DURATION_SECONDS = 60;
 const DEFAULT_MAZE = MAZES[0];
 const FEATURE_TIP_KEY = 'labyrinth_feature_tip_v1';
 
@@ -317,9 +328,13 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showHudEditor, setShowHudEditor] = useState(false);
-  // New-player guided tour: shown once automatically, dismissed with Skip/Finish,
-  // or re-opened from Settings > Replay tutorial while Tutorial & Coach Hints is ON.
-  const [tutorialDismissedLobby, setTutorialDismissedLobby] = useState(false);
+  // New-player guided tour: shown once automatically to brand-new explorers,
+  // dismissed with Skip/Finish (persisted), or re-opened from Settings >
+  // Replay tutorial while Tutorial & Coach Hints is ON.
+  const [tutorialDismissedLobby, setTutorialDismissedLobby] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return consumeReturningPlayerHintState();
+  });
   const [tutorialDismissedGame, setTutorialDismissedGame] = useState(false);
   const [tutorialManualContext, setTutorialManualContext] = useState<TutorialContext | null>(null);
   const [paused, setPaused] = useState(false);
@@ -407,6 +422,9 @@ export default function App() {
 
   const [hudNotice, setHudNotice] = useState<string | null>(null);
   const hudNoticeTimerRef = useRef<number | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updatedNotice, setUpdatedNotice] = useState<string | null>(null);
+  const updatedNoticeTimerRef = useRef<number | null>(null);
   const [calloutAlert, setCalloutAlert] = useState<{
     id: string;
     senderName: string;
@@ -434,6 +452,28 @@ export default function App() {
       // Storage unavailable: show it anyway, it is harmless.
     }
     if (!seen) setFeatureTip(FEATURE_TIPS[key]);
+  }, []);
+
+  // Keep the app current without asking players to clear cache: poll for a new
+  // deploy, show an update banner in-game, and auto-apply when safely idle.
+  useEffect(() => {
+    const unsubscribe = subscribeToAppUpdate(() => setUpdateAvailable(true));
+    const stopWatcher = startAppUpdateWatcher();
+    if (consumeJustUpdatedBuild()) {
+      setUpdatedNotice(`Updated to v${APP_VERSION}`);
+      updatedNoticeTimerRef.current = window.setTimeout(() => {
+        setUpdatedNotice(null);
+        updatedNoticeTimerRef.current = null;
+      }, 6000);
+    }
+    return () => {
+      unsubscribe();
+      stopWatcher();
+      if (updatedNoticeTimerRef.current !== null) {
+        window.clearTimeout(updatedNoticeTimerRef.current);
+        updatedNoticeTimerRef.current = null;
+      }
+    };
   }, []);
 
   const pushNotice = useCallback((msg: string, durationMs = 2400) => {
@@ -489,6 +529,32 @@ export default function App() {
   } | null>(null);
   const [featureTip, setFeatureTip] = useState<{ title: string; text: string } | null>(null);
 
+  const updateAutoApplySafe =
+    updateAvailable &&
+    (screen === 'splash' ||
+      (screen === 'victory' && isSolo) ||
+      (screen === 'lobby' &&
+        !match &&
+        !isSearching &&
+        voiceStatus.micStatus === 'off' &&
+        !showIntro &&
+        !showOnboarding &&
+        !showSettings &&
+        !showHudEditor &&
+        !showIdentityModal &&
+        !showHandbook &&
+        !showMapDrawer &&
+        !showEndlessModal &&
+        !briefing));
+
+  useEffect(() => {
+    if (!updateAutoApplySafe) return;
+    const timer = window.setTimeout(() => {
+      void applyAppUpdate();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [updateAutoApplySafe]);
+
   useEffect(() => {
     if (!featureTip) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -536,15 +602,59 @@ export default function App() {
     setCelebrationSecondsLeft(null);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (celebrationIntervalRef.current !== null) {
+        window.clearInterval(celebrationIntervalRef.current);
+        celebrationIntervalRef.current = null;
+      }
+    };
+  }, []);
+
+  // Continue opens the detailed results early; the celebration timeout keeps
+  // running so the party still auto-returns to the squad room on schedule.
   const transitionCelebrationToVictory = useCallback(() => {
-    clearCelebrationTimer();
     engineRef.current?.stopExitCelebration();
     engineRef.current?.unlockPointerForOverlay();
     engineRef.current?.setPaused(true);
     setPaused(false);
     setShowSettings(false);
     setScreen('victory');
-  }, [clearCelebrationTimer]);
+  }, []);
+
+  // At the end of the celebration timeout everyone returns to the main lobby.
+  // Solo cleans up locally; multiplayer asks the server (which also has its own
+  // authoritative auto-return timer) and switches once the room broadcasts waiting.
+  const finishCelebrationAutoReturn = useCallback(() => {
+    clearCelebrationTimer();
+    audioRef.current?.stopFireworksShow();
+    engineRef.current?.stopSpectating();
+    engineRef.current?.stopExitCelebration();
+    setVictoryActionError(null);
+    setVictoryInfo(null);
+    setPaused(false);
+    setShowSettings(false);
+    setShowMapDrawer(false);
+    setHudNotice(null);
+    setCalloutAlert(null);
+    setLatestSplit(null);
+    if (isSoloRef.current) {
+      pendingMatchRef.current = null;
+      setStoryRuleOverride(null);
+      setBriefing(null);
+      setMatch(null);
+      setMessages([]);
+      setPeerVoiceStates({});
+      setScreen('lobby');
+      return;
+    }
+    void (async () => {
+      const res = await networkRef.current?.returnToRoom();
+      if (!res?.ok && res?.error && screenRef.current !== 'lobby') {
+        pushNotice(res.error, 2800);
+      }
+    })();
+  }, [clearCelebrationTimer, pushNotice]);
 
   const beginOutdoorCelebration = useCallback(() => {
     clearCelebrationTimer();
@@ -558,24 +668,39 @@ export default function App() {
     celebrationIntervalRef.current = window.setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
-        transitionCelebrationToVictory();
+        finishCelebrationAutoReturn();
       } else {
         setCelebrationSecondsLeft(remaining);
       }
     }, 1000);
-  }, [clearCelebrationTimer, transitionCelebrationToVictory]);
+  }, [clearCelebrationTimer, finishCelebrationAutoReturn]);
 
-  const recordMatchVictoryStats = useCallback((mazeId: string, ms: number) => {
-    const profRes = recordProfileMatchCompletion(profileRef.current, mazeId, ms);
-    setProfile(profRes.profile);
-    const campRes = recordCampaignCompletion(campaignRef.current, mazeId, ms);
-    setCampaign(campRes.progress);
-    return {
-      isNewBest: profRes.isNewBest,
-      previousBestMs: profRes.previousBestMs,
-      unlockedNextMazeName: campRes.unlockedNextMaze?.name,
-    };
-  }, []);
+  const recordMatchVictoryStats = useCallback(
+    (mazeId: string, ms: number, options?: { recordPersonalBest?: boolean }) => {
+      const profRes = recordProfileMatchCompletion(
+        profileRef.current,
+        mazeId,
+        ms,
+        undefined,
+        options,
+      );
+      setProfile(profRes.profile);
+      const campRes = recordCampaignCompletion(
+        campaignRef.current,
+        mazeId,
+        ms,
+        undefined,
+        options,
+      );
+      setCampaign(campRes.progress);
+      return {
+        isNewBest: profRes.isNewBest,
+        previousBestMs: profRes.previousBestMs,
+        unlockedNextMazeName: campRes.unlockedNextMaze?.name,
+      };
+    },
+    [],
+  );
 
   const buildNetworkCallbacks = useCallback((): NetworkCallbacks => {
     return {
@@ -655,6 +780,28 @@ export default function App() {
         ) {
           pendingMatchRef.current.snapshot = snapshot;
           engineRef.current?.syncRemotePlayers(snapshot.players, selfId);
+        }
+
+        // Server-authoritative auto-return after the win celebration: the room
+        // resets to waiting with the same code, so every squad member lands
+        // back in the same room together.
+        if (
+          snapshot.status === 'waiting' &&
+          (screenRef.current === 'playing' || screenRef.current === 'victory')
+        ) {
+          clearCelebrationTimer();
+          audioRef.current?.stopFireworksShow();
+          engineRef.current?.stopSpectating();
+          engineRef.current?.stopExitCelebration();
+          setVictoryActionError(null);
+          setVictoryInfo(null);
+          setPaused(false);
+          setShowSettings(false);
+          setShowMapDrawer(false);
+          setHudNotice(null);
+          setCalloutAlert(null);
+          setLatestSplit(null);
+          setScreen('lobby');
         }
       },
       onMatchStarted: (snapshot) => {
@@ -771,7 +918,11 @@ export default function App() {
         const statsOutcome =
           maze.isProcedural || recordedMs === undefined
             ? { isNewBest: false, previousBestMs: undefined, unlockedNextMazeName: undefined }
-            : recordMatchVictoryStats(maze.id, recordedMs);
+            : recordMatchVictoryStats(maze.id, recordedMs, {
+                // Co-op uses one shared squad clock; only a race (Royale) has
+                // an individual finish time that can count as a personal best.
+                recordPersonalBest: isRoyale,
+              });
         setVictoryActionError(null);
         if (maze.isProcedural) {
           setProceduralCompletions(recordProceduralCompletion(maze.id));
@@ -2143,6 +2294,54 @@ export default function App() {
     return <LegalPageRoute docId={legalRoute} />;
   }
 
+  // Guided tour context is resolved once per render so the HUD and lobby can
+  // hide their one-time coach hints while the tour is covering the screen.
+  const tutorialDevice: 'desktop' | 'touch' =
+    settings.touchControls === 'mobile' ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches)
+      ? 'touch'
+      : 'desktop';
+  let tutorialContext: TutorialContext | null = null;
+  if (settings.tutorialEnabled) {
+    const manualVisible =
+      (tutorialManualContext === 'lobby' &&
+        screen === 'lobby' &&
+        !showIntro &&
+        !showOnboarding) ||
+      (tutorialManualContext === 'game' && screen === 'playing');
+    if (manualVisible && tutorialManualContext) {
+      tutorialContext = tutorialManualContext;
+    } else if (
+      screen === 'lobby' &&
+      !showIntro &&
+      !showOnboarding &&
+      !match &&
+      !showSettings &&
+      !showMapDrawer &&
+      !showEndlessModal &&
+      !showIdentityModal &&
+      !showHandbook &&
+      !tutorialDismissedLobby
+    ) {
+      tutorialContext = 'lobby';
+    } else if (
+      screen === 'playing' &&
+      !tutorialDismissedLobby &&
+      !tutorialDismissedGame
+    ) {
+      tutorialContext = 'game';
+    }
+  }
+  const lobbyCoachHintsEnabled =
+    settings.tutorialEnabled &&
+    !showIntro &&
+    !showOnboarding &&
+    tutorialContext !== 'lobby';
+  const gameCoachHintsEnabled =
+    settings.tutorialEnabled && tutorialContext !== 'game';
+
   return (
     <div className="flex h-dvh w-screen items-center justify-center overflow-hidden bg-[#06070a]">
       <div className="landscape-stage relative overflow-hidden bg-[#0e1014]">
@@ -2261,7 +2460,7 @@ export default function App() {
                 pendingActionRef.current = null;
                 setShowIdentityModal(true);
               }}
-              showCoachHints={settings.tutorialEnabled}
+              showCoachHints={lobbyCoachHintsEnabled}
               onOpenSettings={() => {
                 audioRef.current?.playUIClick();
                 setShowSettings(true);
@@ -2444,7 +2643,7 @@ export default function App() {
               onCalloutWheelOpenChange={handleCalloutWheelOpenChange}
               celebrating={celebrationSecondsLeft !== null}
               gateCountdown={gateCountdown}
-              showCoachHints={settings.tutorialEnabled}
+              showCoachHints={gameCoachHintsEnabled}
               onOpenHandbook={handleOpenHandbook}
               spectating={spectate.active}
               spectateTargetName={spectate.targetName}
@@ -2518,12 +2717,9 @@ export default function App() {
                 // never render: restart straight into the run.
                 handleStartSoloRun(victoryInfo.maze, { skipBriefing: true });
               } else {
-                webrtcRef.current?.cleanupAll();
-                void networkRef.current?.leaveMatch().then(() => {
-                  setMatch(null);
-                  setQueueMode('private');
-                  setScreen('lobby');
-                });
+                // Full cleanup (celebration, fireworks, voice, notices) so no
+                // stale victory state leaks into the lobby.
+                void handleLeaveToLobby();
               }
             }}
             onRematch={
@@ -2540,54 +2736,19 @@ export default function App() {
           />
         )}
 
-        {(() => {
-          if (!settings.tutorialEnabled) return null;
-          const device: 'desktop' | 'touch' =
-            settings.touchControls === 'mobile' ||
-            (typeof window !== 'undefined' &&
-              typeof window.matchMedia === 'function' &&
-              window.matchMedia('(pointer: coarse)').matches)
-              ? 'touch'
-              : 'desktop';
-          let context: TutorialContext | null = null;
-          const manualVisible =
-            (tutorialManualContext === 'lobby' &&
-              screen === 'lobby' &&
-              !showIntro &&
-              !showOnboarding) ||
-            (tutorialManualContext === 'game' && screen === 'playing');
-          if (manualVisible && tutorialManualContext) {
-            context = tutorialManualContext;
-          } else if (
-            screen === 'lobby' &&
-            !showIntro &&
-            !showOnboarding &&
-            !match &&
-            !showSettings &&
-            !showMapDrawer &&
-            !showEndlessModal &&
-            !showIdentityModal &&
-            !showHandbook &&
-            !tutorialDismissedLobby
-          ) {
-            context = 'lobby';
-          } else if (screen === 'playing' && !tutorialDismissedLobby && !tutorialDismissedGame) {
-            context = 'game';
-          }
-          if (!context) return null;
-          return (
-            <TutorialOverlay
-              device={device}
-              context={context}
-              onClose={() => {
-                audioRef.current?.playUIClick();
-                setTutorialManualContext(null);
-                if (context === 'game') setTutorialDismissedGame(true);
-                else setTutorialDismissedLobby(true);
-              }}
-            />
-          );
-        })()}
+        {tutorialContext && (
+          <TutorialOverlay
+            device={tutorialDevice}
+            context={tutorialContext}
+            onClose={() => {
+              audioRef.current?.playUIClick();
+              markTutorialSeen();
+              setTutorialManualContext(null);
+              if (tutorialContext === 'game') setTutorialDismissedGame(true);
+              else setTutorialDismissedLobby(true);
+            }}
+          />
+        )}
 
         {featureTip && (
           <div
@@ -2770,6 +2931,49 @@ export default function App() {
             fullscreenSupported={landscape.fullscreenSupported}
             onLockLandscape={() => void enterLandscapeFullscreen()}
           />
+        )}
+
+        {(updateAvailable || updatedNotice) && (
+          <div className="pointer-events-none absolute bottom-3 right-3 z-[120] flex max-w-[calc(100%-1.5rem)] flex-col items-end gap-2">
+            {updateAvailable && !updateAutoApplySafe && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#d4a037]/50 bg-[#0e1014]/95 px-3 py-2 text-xs text-[#f2ece1] shadow-2xl"
+              >
+                <span>New update ready</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioRef.current?.playUIClick();
+                    const midRun =
+                      screenRef.current === 'playing' || screenRef.current === 'loadingMatch';
+                    if (
+                      midRun &&
+                      !window.confirm(
+                        'Refreshing now leaves the current run. Refresh anyway?',
+                      )
+                    ) {
+                      return;
+                    }
+                    void applyAppUpdate();
+                  }}
+                  className="rounded-lg bg-[#d4a037] px-2.5 py-1 text-[11px] font-bold text-[#0e1014] hover:bg-[#e2b046]"
+                >
+                  Refresh
+                </button>
+              </div>
+            )}
+            {updatedNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-none rounded-xl border border-[#d4a037]/40 bg-[#0e1014]/95 px-3 py-2 text-xs font-semibold text-[#f4c55b] shadow-xl"
+              >
+                {updatedNotice}
+              </div>
+            )}
+          </div>
         )}
         </Suspense>
       </div>

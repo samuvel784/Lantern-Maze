@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { QUICK_CALLOUT_PRESETS } from '../../shared/callouts.ts';
 import { formatSplitDelta, formatStopwatch } from '../../shared/mazeMechanics.ts';
+import { hasSeenCoachHint, markCoachHintSeen } from '../storage/HintStorage.ts';
 import type {
   ChatMessage,
   LanternMode,
@@ -214,6 +215,7 @@ export function GameHUD({
 }: GameHUDProps) {
   const [chatOpen, setChatOpen] = useState(false);
   const [calloutWheelOpen, setCalloutWheelOpen] = useState(false);
+  const [coachHintVisible, setCoachHintVisible] = useState(true);
   const [draft, setDraft] = useState('');
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -247,6 +249,20 @@ export function GameHUD({
       onTouchSprint(false);
     }
   }, [joystickVisible, onVirtualJoystick, onTouchSprint]);
+
+  // One-time start-plaza hint for new explorers: sits at the top, hides after
+  // a short welcome window, and is remembered so later runs stay clean.
+  const gateIntroActive = gateCountdown !== null;
+  useEffect(() => {
+    if (!gateIntroActive || !showCoachHints || hasSeenCoachHint('game')) {
+      setCoachHintVisible(false);
+      return;
+    }
+    setCoachHintVisible(true);
+    markCoachHintSeen('game');
+    const timer = window.setTimeout(() => setCoachHintVisible(false), 8000);
+    return () => window.clearTimeout(timer);
+  }, [gateIntroActive, showCoachHints]);
 
   // If the look surface disappears mid-drag (pointer lock, pause, touch mode
   // change), its pointer-up never fires; without this, touch look stays dead.
@@ -750,9 +766,12 @@ export function GameHUD({
               </span>
             </div>
           </div>
-          {showCoachHints && (
-            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center">
-            <div className="mx-4 max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
+          {showCoachHints && coachHintVisible && (
+            <div
+              className="pointer-events-none absolute inset-x-0 z-40 flex justify-center px-3"
+              style={{ top: 'calc(max(0.5rem, env(safe-area-inset-top)) + 2.75rem)' }}
+            >
+            <div className="max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
               {touchActive ? (
                 <>
                   Roam the starting plaza now - the gate stays closed until 0. Use the

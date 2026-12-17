@@ -66,6 +66,8 @@ export function isGeneratedScoreScene(scene: MusicScene): boolean {
 
 /** Length of the one-shot celebratory fireworks sound show (visuals keep going). */
 export const FIREWORKS_SOUND_DURATION_MS = 3000;
+/** Quiet background mix for fireworks so Victory.mp3 stays the main music bed. */
+export const FIREWORKS_MASTER_GAIN = 0.35;
 
 export type FireworksCueKind = 'launch' | 'boom' | 'crackle';
 
@@ -1714,7 +1716,7 @@ export class AudioManager {
     if (this.masterVol <= 0.001 || this.sfxVol <= 0.001) return;
     const now = ctx.currentTime;
     const bus = ctx.createGain();
-    bus.gain.setValueAtTime(1, now);
+    bus.gain.setValueAtTime(FIREWORKS_MASTER_GAIN, now);
     bus.connect(this.sfxGain);
     this.fireworksGain = bus;
 

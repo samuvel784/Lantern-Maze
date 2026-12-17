@@ -66,6 +66,23 @@ async function startServer() {
   });
 
   if (!IS_PROD) {
+    // If a production/preview service worker was previously registered on this
+    // origin, serve a one-time kill switch so dev never keeps serving stale
+    // hashed assets. It clears caches, unregisters itself and refreshes clients.
+    app.get('/sw.js', (_req, res) => {
+      res
+        .type('application/javascript')
+        .set('Cache-Control', 'no-store')
+        .send(
+          "self.addEventListener('install',()=>self.skipWaiting());" +
+            "self.addEventListener('activate',(event)=>{event.waitUntil((async()=>{" +
+            "for(const key of await caches.keys())await caches.delete(key);" +
+            'await self.registration.unregister();' +
+            "const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});" +
+            'for(const client of clients)client.navigate(client.url);' +
+            '})());});',
+        );
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
@@ -91,6 +108,22 @@ async function startServer() {
           "media-src 'self' blob:; connect-src 'self' https://cloudflareinsights.com; " +
           "worker-src 'self' blob:; manifest-src 'self'",
       );
+      next();
+    });
+    // Never let the shell, worker or version manifest be cached long-term.
+    app.use((req, res, next) => {
+      if (
+        req.path === '/' ||
+        req.path === '/index.html' ||
+        req.path === '/sw.js' ||
+        req.path === '/version.json' ||
+        req.path === '/manifest.webmanifest'
+      ) {
+        res.setHeader(
+          'Cache-Control',
+          req.path === '/manifest.webmanifest' ? 'no-cache, must-revalidate' : 'no-store',
+        );
+      }
       next();
     });
     app.use(express.static(distDir));

@@ -131,6 +131,7 @@ export function recordCampaignCompletion(
   mazeId: string,
   elapsedMs: number,
   storage: StorageLike | null = getDefaultStorage(),
+  options: { recordPersonalBest?: boolean } = {},
 ): {
   progress: CampaignProgress;
   unlockedNextMaze?: MazeDefinition;
@@ -144,7 +145,9 @@ export function recordCampaignCompletion(
 
   const rounded = Math.round(elapsedMs);
   const previousBestMs = progress.bestTimesMs[mazeId];
-  const isNewBest = previousBestMs === undefined || rounded < previousBestMs;
+  // Co-op shared squad time must not overwrite a personal campaign best.
+  const allowBest = options.recordPersonalBest !== false;
+  const isNewBest = allowBest && (previousBestMs === undefined || rounded < previousBestMs);
 
   const completedSet = new Set(progress.completedMapIds);
   completedSet.add(mazeId);
@@ -163,10 +166,12 @@ export function recordCampaignCompletion(
   const next: CampaignProgress = {
     completedMapIds: MAZES.filter((m) => completedSet.has(m.id)).map((m) => m.id),
     unlockedMapIds: MAZES.filter((m) => unlockedSet.has(m.id)).map((m) => m.id),
-    bestTimesMs: {
-      ...progress.bestTimesMs,
-      [mazeId]: isNewBest ? rounded : previousBestMs,
-    },
+    bestTimesMs: isNewBest
+      ? {
+          ...progress.bestTimesMs,
+          [mazeId]: rounded,
+        }
+      : progress.bestTimesMs,
     currentLevelOrder: nextUnfinished?.order ?? MAZES[MAZES.length - 1].order,
     updatedAt: Date.now(),
   };

@@ -21,6 +21,7 @@ import {
   createInitialWorldState,
 } from '../../shared/mazeMechanics.ts';
 import { getSpawnWorldPosition } from '../../shared/spawns.ts';
+import { MATCH_AUTO_RETURN_MS } from '../../shared/celebration.ts';
 import { sanitizeCharacterId } from '../../shared/characters.ts';
 import { generateProceduralMaze } from '../../shared/proceduralMaze.ts';
 import type {
@@ -193,18 +194,34 @@ function resolveMazeTarget(
   return getMazeById(mazeId) ?? null;
 }
 
-let roomCreateWindowStart = 0;
-let roomCreateCount = 0;
+const ROOM_CREATE_BUCKET_LIMIT = 2_000;
+const roomCreateBuckets = new Map<string, { windowStart: number; count: number }>();
 
-function withinRoomCreateBudget(): boolean {
+/** Per-client room-creation budget so one noisy player cannot exhaust the cap for everyone. */
+function withinRoomCreateBudget(key: string): boolean {
   const now = Date.now();
-  if (now - roomCreateWindowStart >= ROOM_CREATE_WINDOW_MS) {
-    roomCreateWindowStart = now;
-    roomCreateCount = 0;
+  if (roomCreateBuckets.size > ROOM_CREATE_BUCKET_LIMIT) {
+    for (const [bucketKey, entry] of roomCreateBuckets) {
+      if (now - entry.windowStart >= ROOM_CREATE_WINDOW_MS) roomCreateBuckets.delete(bucketKey);
+    }
   }
-  if (roomCreateCount >= MAX_ROOM_CREATES_PER_WINDOW) return false;
-  roomCreateCount += 1;
+  let entry = roomCreateBuckets.get(key);
+  if (!entry || now - entry.windowStart >= ROOM_CREATE_WINDOW_MS) {
+    entry = { windowStart: now, count: 0 };
+    roomCreateBuckets.set(key, entry);
+  }
+  if (entry.count >= MAX_ROOM_CREATES_PER_WINDOW) return false;
+  entry.count += 1;
   return true;
+}
+
+const CLIENT_SESSION_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Accepts an opaque client-generated session id, or mints one for older clients/tests. */
+export function sanitizeClientSessionId(raw: unknown): string {
+  return typeof raw === 'string' && CLIENT_SESSION_PATTERN.test(raw.trim())
+    ? raw.trim()
+    : randomUUID();
 }
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -226,6 +243,8 @@ function sanitizeRules(
 
 
 interface InternalPlayer extends PlayerState {
+  /** Opaque per-tab session id; lets a reconnecting socket reclaim this seat. */
+  clientSessionId: string;
   lastMoveAt: number;
   lastSeq: number;
   /** Metres of movement the player may still spend (a sliding-window speed budget). */
@@ -256,11 +275,15 @@ interface InternalMatch {
   winnerId?: string;
   winnerName?: string;
   finishDeadlineAt?: number;
+  /** Server epoch ms when the post-win celebration auto-returns everyone to the squad room. */
+  autoReturnAt?: number;
   /** Set once every connected player is inside: the start gate is shut and solid. */
   startGateSealed?: boolean;
   startGateClosedAt?: number;
-  /** Socket ids removed by the host; blocks an instant rejoin from the same session. */
+  /** Socket ids removed by the host; blocks an instant rejoin from the same socket. */
   bannedPlayerIds: Set<string>;
+  /** Client session ids removed by the host; survives reconnects that change the socket id. */
+  bannedClientSessions: Set<string>;
 }
 
 export class MatchManager {
@@ -371,6 +394,7 @@ export class MatchManager {
     colorIndex?: number,
     characterId?: string,
     lineupCount = MAX_PLAYERS_PER_MATCH,
+    clientSessionId?: string,
   ): InternalPlayer {
     const worldPos = getSpawnWorldPosition(maze, spawnIndex, PLAYER_EYE_HEIGHT, lineupCount);
     const safeColor =
@@ -379,6 +403,7 @@ export class MatchManager {
         : spawnIndex % 8;
     return {
       id: playerId,
+      clientSessionId: sanitizeClientSessionId(clientSessionId),
       displayName,
       colorIndex: safeColor,
       characterId: sanitizeCharacterId(characterId),
@@ -417,6 +442,8 @@ export class MatchManager {
     proceduralParams?: ProceduralMazeParams,
     rawRules?: Partial<MazeRuleConfig>,
     characterId?: string,
+    clientSessionId?: string,
+    clientIp?: string,
   ): ActionAck<MatchRoomSnapshot> {
     const nameCheck = sanitizeDisplayName(rawName);
     if (!nameCheck.valid) {
@@ -438,7 +465,7 @@ export class MatchManager {
         code: 'SERVER_BUSY',
       };
     }
-    if (!withinRoomCreateBudget()) {
+    if (!withinRoomCreateBudget(clientIp || playerId)) {
       return {
         ok: false,
         error: 'Too many rooms are being created right now. Please try again shortly.',
@@ -471,6 +498,7 @@ export class MatchManager {
       players: new Map(),
       createdAt: Date.now(),
       bannedPlayerIds: new Set(),
+      bannedClientSessions: new Set(),
     };
     const player = this.createPlayer(
       playerId,
@@ -480,6 +508,7 @@ export class MatchManager {
       colorIndex,
       characterId,
       this.capacityOf(match),
+      clientSessionId,
     );
     match.players.set(playerId, player);
 
@@ -496,6 +525,7 @@ export class MatchManager {
     rawName: string,
     colorIndex?: number,
     characterId?: string,
+    clientSessionId?: string,
   ): ActionAck<MatchRoomSnapshot> {
     const nameCheck = sanitizeDisplayName(rawName);
     if (!nameCheck.valid) {
@@ -522,7 +552,14 @@ export class MatchManager {
       return { ok: false, error: 'That match has already started.', code: 'MATCH_IN_PROGRESS' };
     }
 
-    if (match.bannedPlayerIds.has(playerId)) {
+    const sessionId =
+      typeof clientSessionId === 'string' && CLIENT_SESSION_PATTERN.test(clientSessionId.trim())
+        ? clientSessionId.trim()
+        : undefined;
+    if (
+      match.bannedPlayerIds.has(playerId) ||
+      (sessionId !== undefined && match.bannedClientSessions.has(sessionId))
+    ) {
       return {
         ok: false,
         error: 'You were removed from this squad. Ask the host for a new room code.',
@@ -549,9 +586,81 @@ export class MatchManager {
       colorIndex,
       characterId,
       this.capacityOf(match),
+      clientSessionId,
     );
     match.players.set(playerId, player);
     this.playerToMatch.set(playerId, matchId);
+
+    return { ok: true, data: this.toSnapshot(match) };
+  }
+
+  /**
+   * Reclaims an existing seat after a reconnect or page refresh. The socket id
+   * changes on every connection, so the seat is matched by its opaque
+   * clientSessionId instead. Works in waiting, playing and completed states.
+   */
+  rejoinMatch(
+    playerId: string,
+    rawCode: string,
+    rawSessionId: string,
+  ): ActionAck<MatchRoomSnapshot> {
+    const codeCheck = sanitizeRoomCode(rawCode);
+    if (!codeCheck.valid) {
+      return { ok: false, error: codeCheck.error, code: 'INVALID_CODE' };
+    }
+    const sessionId =
+      typeof rawSessionId === 'string' && CLIENT_SESSION_PATTERN.test(rawSessionId.trim())
+        ? rawSessionId.trim()
+        : '';
+    if (!sessionId) {
+      return { ok: false, error: 'Missing session details for reconnect.', code: 'BAD_PAYLOAD' };
+    }
+    const matchId = this.roomCodeToMatch.get(codeCheck.value);
+    const match = matchId ? this.matches.get(matchId) : undefined;
+    if (!match) {
+      return { ok: false, error: 'No room found with that code.', code: 'ROOM_NOT_FOUND' };
+    }
+    if (match.bannedClientSessions.has(sessionId)) {
+      return {
+        ok: false,
+        error: 'You were removed from this squad. Ask the host for a new room code.',
+        code: 'BANNED',
+      };
+    }
+
+    const existing = Array.from(match.players.values()).find(
+      (p) => p.clientSessionId === sessionId,
+    );
+    if (!existing) {
+      return { ok: false, error: 'No seat found to reconnect to.', code: 'REJOIN_FAILED' };
+    }
+
+    const now = Date.now();
+    const oldId = existing.id;
+    if (oldId !== playerId) {
+      // Re-key the roster entry without changing its ordering.
+      const reordered = new Map<string, InternalPlayer>();
+      for (const [id, p] of match.players) {
+        if (id === oldId) {
+          existing.id = playerId;
+          reordered.set(playerId, existing);
+        } else {
+          reordered.set(id, p);
+        }
+      }
+      match.players = reordered;
+      this.playerToMatch.delete(oldId);
+      if (match.hostId === oldId) match.hostId = playerId;
+      if (match.winnerId === oldId) match.winnerId = playerId;
+    }
+    this.playerToMatch.set(playerId, match.matchId);
+    existing.connected = true;
+    existing.moving = false;
+    existing.sprinting = false;
+    existing.lastMoveAt = now;
+    existing.lastSeq = -1;
+    existing.travelBudget = 1.6;
+    existing.budgetUpdatedAt = now;
 
     return { ok: true, data: this.toSnapshot(match) };
   }
@@ -632,8 +741,7 @@ export class MatchManager {
       match.proceduralParams = nextProcedural ? { ...nextProcedural } : undefined;
     }
 
-    const prevRelicHunt = match.rules.relicHunt;
-    const prevRoyale = match.rules.royale;
+    let rulesChanged = false;
     if (payload.rules) {
       const nextRules = sanitizeRules(payload.rules, match.rules);
       if (!nextRules.royale && match.players.size > MAX_PLAYERS_PER_MATCH) {
@@ -643,22 +751,22 @@ export class MatchManager {
           code: 'TOO_MANY_PLAYERS',
         };
       }
+      rulesChanged =
+        nextRules.relicHunt !== match.rules.relicHunt ||
+        nextRules.ghostEnabled !== match.rules.ghostEnabled ||
+        nextRules.royale !== match.rules.royale;
       match.rules = nextRules;
     }
 
     match.worldState = createInitialWorldState(match.maze, match.rules);
 
-    if (mazeChanged || payload.resetReady) {
+    // Rules can close/open gate tiles, so any change resets players to the spawn
+    // line instead of leaving someone embedded inside newly solid geometry.
+    if (mazeChanged || payload.resetReady || rulesChanged) {
       for (const p of match.players.values()) {
         p.position = getSpawnWorldPosition(match.maze, p.spawnIndex, PLAYER_EYE_HEIGHT);
         p.yaw = Math.PI;
         p.pitch = 0;
-        if (p.id !== match.hostId) {
-          p.ready = false;
-        }
-      }
-    } else if (match.rules.relicHunt !== prevRelicHunt || match.rules.royale !== prevRoyale) {
-      for (const p of match.players.values()) {
         if (p.id !== match.hostId) {
           p.ready = false;
         }
@@ -755,6 +863,7 @@ export class MatchManager {
     match.winnerId = undefined;
     match.winnerName = undefined;
     match.finishDeadlineAt = undefined;
+    match.autoReturnAt = undefined;
     match.startGateSealed = false;
     match.startGateClosedAt = undefined;
     match.plateLatches.clear();
@@ -846,7 +955,11 @@ export class MatchManager {
     if (match.hostId !== playerId) {
       return { ok: false, error: 'Only the host can start a rematch.', code: 'NOT_HOST' };
     }
-    if (match.status !== 'completed') {
+    // The 60 s auto-return may have flipped the room back to waiting a moment
+    // before the host clicked Rematch. Treat that as a rematch too instead of
+    // answering "Wait for the match to finish."
+    const autoReturned = match.status === 'waiting';
+    if (match.status !== 'completed' && !autoReturned) {
       return { ok: false, error: 'Wait for the match to finish.', code: 'MATCH_IN_PROGRESS' };
     }
     // Reuse startMatch so every counter, latch and gate is reset in one place.
@@ -901,6 +1014,13 @@ export class MatchManager {
         code: 'MATCH_COMPLETED',
       };
     }
+    if (match.status !== 'waiting') {
+      return {
+        ok: false,
+        error: 'Teammates can only be removed in the squad room before the run starts.',
+        code: 'MATCH_IN_PROGRESS',
+      };
+    }
     const targetPlayer = match.players.get(targetPlayerId);
     if (!targetPlayer) {
       return { ok: false, error: 'Player is not in this squad.', code: 'PLAYER_NOT_FOUND' };
@@ -910,21 +1030,11 @@ export class MatchManager {
     const hostName = hostPlayer?.displayName ?? 'Host';
 
     match.bannedPlayerIds.add(targetPlayerId);
+    if (targetPlayer.clientSessionId) {
+      match.bannedClientSessions.add(targetPlayer.clientSessionId);
+    }
     match.players.delete(targetPlayerId);
     this.playerToMatch.delete(targetPlayerId);
-
-    let victorySnapshot: MatchRoomSnapshot | undefined;
-    if (
-      match.status === 'playing' &&
-      match.winnerId &&
-      this.getRemainingRunners(match).length === 0
-    ) {
-      const completedAt = Date.now();
-      match.status = 'completed';
-      match.completedAt = completedAt;
-      this.finalizeSharedSquadTime(match, completedAt);
-      victorySnapshot = this.toSnapshot(match);
-    }
 
     return {
       ok: true,
@@ -934,7 +1044,6 @@ export class MatchManager {
         kickedPlayerName,
         hostName,
         snapshot: this.toSnapshot(match),
-        victorySnapshot,
       },
     };
   }
@@ -1011,7 +1120,7 @@ export class MatchManager {
     playerExited?: { playerId: string; displayName: string; elapsedMs: number };
   } | null {
     const match = this.getMatchForPlayer(playerId);
-    if (!match || (match.status !== 'playing' && match.status !== 'completed')) return null;
+    if (!match || match.status !== 'playing') return null;
 
     const player = match.players.get(playerId);
     if (!player) return null;
@@ -1029,7 +1138,10 @@ export class MatchManager {
       return null;
     }
 
-    if (payload.seq <= player.lastSeq && player.lastSeq - payload.seq < 1000) {
+    if (
+      payload.seq <= player.lastSeq ||
+      payload.seq - player.lastSeq > 1000
+    ) {
       return null;
     }
     player.lastSeq = payload.seq;
@@ -1186,6 +1298,7 @@ export class MatchManager {
       if (this.getRemainingRunners(match).length === 0) {
         match.status = 'completed';
         match.completedAt = now;
+        match.autoReturnAt = now + MATCH_AUTO_RETURN_MS;
         this.finalizeSharedSquadTime(match, now);
         victorySnapshot = this.toSnapshot(match);
         updatedSnapshot = undefined;
@@ -1520,6 +1633,7 @@ export class MatchManager {
       const completedAt = Date.now();
       match.status = 'completed';
       match.completedAt = completedAt;
+      match.autoReturnAt = completedAt + MATCH_AUTO_RETURN_MS;
       this.finalizeSharedSquadTime(match, completedAt);
       victorySnapshot = this.toSnapshot(match);
     }
@@ -1547,10 +1661,44 @@ export class MatchManager {
       ) {
         match.status = 'completed';
         match.completedAt = now;
+        match.autoReturnAt = now + MATCH_AUTO_RETURN_MS;
+        this.finalizeSharedSquadTime(match, now);
         ended.push(this.toSnapshot(match));
       }
     }
     return ended;
+  }
+
+  /**
+   * Returns completed rooms to their waiting squad-room state once the post-win
+   * celebration timeout has elapsed. Called by the network tick for all players
+   * at once; safe to call repeatedly.
+   */
+  expireAutoReturns(now = Date.now()): MatchRoomSnapshot[] {
+    const returned: MatchRoomSnapshot[] = [];
+    for (const match of this.matches.values()) {
+      if (
+        match.status !== 'completed' ||
+        match.autoReturnAt === undefined ||
+        now < match.autoReturnAt
+      ) {
+        continue;
+      }
+      for (const [id, p] of match.players) {
+        if (!p.connected) match.players.delete(id);
+      }
+      if (!match.players.has(match.hostId)) {
+        const nextHost = Array.from(match.players.values()).find((p) => p.connected);
+        if (nextHost) match.hostId = nextHost.id;
+      }
+      if (match.players.size === 0) {
+        this.cleanupMatch(match.matchId);
+        continue;
+      }
+      this.resetForNextRun(match);
+      returned.push(this.toSnapshot(match));
+    }
+    return returned;
   }
 
   cleanupMatch(matchId: string): void {

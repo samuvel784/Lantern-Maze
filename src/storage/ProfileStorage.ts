@@ -181,6 +181,7 @@ export function recordProfileMatchCompletion(
   mazeId: string,
   elapsedMs: number,
   storage: StorageLike | null = getDefaultStorage(),
+  options: { recordPersonalBest?: boolean } = {},
 ): { profile: LocalProfile; isNewBest: boolean; previousBestMs?: number } {
   if (!getMazeById(mazeId) || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
     return { profile, isNewBest: false };
@@ -188,7 +189,10 @@ export function recordProfileMatchCompletion(
 
   const rounded = Math.round(elapsedMs);
   const previousBestMs = profile.personalBests[mazeId];
-  const isNewBest = previousBestMs === undefined || rounded < previousBestMs;
+  // Co-op runs share one squad clock, so a carried player's time is not a
+  // personal best; the completion still counts.
+  const allowBest = options.recordPersonalBest !== false;
+  const isNewBest = allowBest && (previousBestMs === undefined || rounded < previousBestMs);
   const mapsCompleted = profile.mapsCompleted.includes(mazeId)
     ? profile.mapsCompleted
     : [...profile.mapsCompleted, mazeId];
@@ -197,14 +201,16 @@ export function recordProfileMatchCompletion(
     ...profile,
     matchesCompleted: profile.matchesCompleted + 1,
     mapsCompleted,
-    personalBests: {
-      ...profile.personalBests,
-      [mazeId]: isNewBest ? rounded : previousBestMs,
-    },
+    personalBests: isNewBest
+      ? {
+          ...profile.personalBests,
+          [mazeId]: rounded,
+        }
+      : profile.personalBests,
     updatedAt: Date.now(),
   };
   saveProfile(next, storage);
-  return { profile: next, isNewBest, previousBestMs };
+  return { profile: next, isNewBest, previousBestMs: isNewBest ? previousBestMs : undefined };
 }
 
 export function resetProfileStats(

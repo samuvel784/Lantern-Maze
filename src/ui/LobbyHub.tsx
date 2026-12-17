@@ -1,5 +1,6 @@
 import { EmoteButton } from './EmoteButton.tsx';
 import type { EmoteKind } from '../../shared/characters.ts';
+import { hasSeenCoachHint, markCoachHintSeen } from '../storage/HintStorage.ts';
 import {
   useEffect,
   useRef,
@@ -206,15 +207,29 @@ export function LobbyHub({
   const [copyError, setCopyError] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [ghostChallengeOpen, setGhostChallengeOpen] = useState(false);
+  const [prepOpen, setPrepOpen] = useState(false);
+  const [coachHintVisible, setCoachHintVisible] = useState(true);
   // An invite link should land with the join box already open and filled.
   useEffect(() => {
     if (!inviteCode) return;
     setCodeInput(inviteCode);
     setPrepOpen(true);
   }, [inviteCode]);
+
+  // One-time lobby hint for new explorers: shows briefly at the top-centre,
+  // remembers that it was seen, and never returns for returning players.
+  useEffect(() => {
+    if (!showCoachHints || hasSeenCoachHint('lobby')) {
+      setCoachHintVisible(false);
+      return;
+    }
+    setCoachHintVisible(true);
+    markCoachHintSeen('lobby');
+    const timer = window.setTimeout(() => setCoachHintVisible(false), 8000);
+    return () => window.clearTimeout(timer);
+  }, [showCoachHints]);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
-  const [prepOpen, setPrepOpen] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDraggingPrep, setIsDraggingPrep] = useState(false);
   const [teamCodePressed, setTeamCodePressed] = useState(false);
@@ -507,20 +522,36 @@ export function LobbyHub({
         </div>
       </header>
 
-      {/* Non-blocking device-aware control hints for the free-roam plaza */}
-      {showCoachHints && (
-        <div className="pointer-events-none relative z-10 mx-auto mt-1 hidden max-w-[min(94vw,62rem)] flex-col items-center gap-0.5 rounded-xl border border-white/10 bg-[#0e1014]/78 px-3 py-1.5 text-center text-[10px] leading-snug text-[#c6c1b8] shadow-lg sm:flex sm:text-[11px]">
-          <span className="hidden md:inline">
-            <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move around the plaza
-            {' · '}<span className="font-semibold text-[#f4c55b]">Space</span> jump
-            {' · '}<span className="font-semibold text-[#f4c55b]">Drag</span> to orbit the view
-          </span>
-          <span className="hidden md:inline">
-            F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click in a run toggles Mouse Look
-          </span>
-          <span className="md:hidden">
-            Drag the view to orbit · Joystick moves · Jump hops · F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen
-          </span>
+      {/* Non-blocking device-aware control hint pinned below the header */}
+      {showCoachHints && coachHintVisible && (
+        <div
+          className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3"
+          style={{ top: 'calc(max(0.75rem, env(safe-area-inset-top)) + 3.25rem)' }}
+        >
+          <div className="flex max-w-[min(94vw,46rem)] flex-col items-center gap-0.5 rounded-xl border border-white/10 bg-[#0e1014]/85 px-3 py-1.5 text-center text-[10px] leading-snug text-[#c6c1b8] shadow-lg sm:text-[11px]">
+            {touchControlsMode === 'mobile' ? (
+              <>
+                <span>
+                  <span className="font-semibold text-[#f4c55b]">Joystick</span> moves ·{' '}
+                  <span className="font-semibold text-[#f4c55b]">Drag</span> to orbit the view ·{' '}
+                  <span className="font-semibold text-[#f4c55b]">Jump</span> hops
+                </span>
+                <span>F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen</span>
+              </>
+            ) : (
+              <>
+                <span>
+                  <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move around
+                  the plaza · <span className="font-semibold text-[#f4c55b]">Space</span> jump ·{' '}
+                  <span className="font-semibold text-[#f4c55b]">Drag</span> to orbit the view
+                </span>
+                <span>
+                  F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click in a run
+                  toggles Mouse Look
+                </span>
+              </>
+            )}
+          </div>
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Compass, Sparkles, X } from 'lucide-react';
 
 export type TutorialContext = 'lobby' | 'game';
@@ -214,10 +214,16 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
     width: typeof window === 'undefined' ? 1024 : window.innerWidth,
     height: typeof window === 'undefined' ? 768 : window.innerHeight,
   }));
+  const [cardHeight, setCardHeight] = useState(240);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   const safeIndex = Math.min(index, steps.length - 1);
   const step = steps[safeIndex];
   const isLast = safeIndex === steps.length - 1;
+
+  useEffect(() => {
+    setIndex(0);
+  }, [device, context]);
 
   useEffect(() => {
     const onResize = () =>
@@ -226,10 +232,15 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
         height: window.innerHeight,
       });
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
-  // Spotlight the current step's target when it exists and is visible.
+  // Spotlight the current step's target only when it exists, is visible, and
+  // sits inside the viewport. Missing targets fall back to a centred card.
   useEffect(() => {
     let raf = 0;
     const measure = () => {
@@ -242,8 +253,23 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
         setTargetRect(null);
         return;
       }
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+        setTargetRect(null);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width < 4 || rect.height < 4) {
+        setTargetRect(null);
+        return;
+      }
+      // A target scrolled entirely off-screen is not useful to spotlight.
+      if (
+        rect.right <= 0 ||
+        rect.bottom <= 0 ||
+        rect.left >= window.innerWidth ||
+        rect.top >= window.innerHeight
+      ) {
         setTargetRect(null);
         return;
       }
@@ -266,23 +292,80 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
     };
   }, [step.target, safeIndex, context, viewport.width, viewport.height]);
 
-  // Place the card near the spotlight without covering it when possible.
-  const cardWidth = Math.min(380, Math.max(260, viewport.width - 24));
-  const cardHeightEstimate = 250;
+  // Keep the measured card height in sync with content and viewport changes.
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const update = () => setCardHeight(el.offsetHeight || el.scrollHeight || 240);
+    update();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [safeIndex, viewport.width, viewport.height]);
+
+  const margin = 12;
+  const cardWidth = Math.min(380, Math.max(220, viewport.width - margin * 2));
+  const maxCardHeight = Math.max(140, viewport.height - margin * 2);
+  const effectiveHeight = Math.min(cardHeight, maxCardHeight);
+
   let cardLeft = (viewport.width - cardWidth) / 2;
-  let cardTop = Math.max(12, viewport.height - cardHeightEstimate - 18);
+  let cardTop = (viewport.height - effectiveHeight) / 2;
+  let maxHeight = maxCardHeight;
+
   if (targetRect) {
+    const gap = 12;
+    const spaceBelow = viewport.height - margin - (targetRect.top + targetRect.height) - gap;
+    const spaceAbove = targetRect.top - margin - gap;
+    const spaceRight = viewport.width - margin - (targetRect.left + targetRect.width) - gap;
+    const spaceLeft = targetRect.left - margin - gap;
     const targetCenterX = targetRect.left + targetRect.width / 2;
-    cardLeft = Math.max(
-      12,
-      Math.min(viewport.width - cardWidth - 12, targetCenterX - cardWidth / 2),
+    const centeredLeft = Math.max(
+      margin,
+      Math.min(viewport.width - cardWidth - margin, targetCenterX - cardWidth / 2),
     );
-    const spaceBelow = viewport.height - (targetRect.top + targetRect.height);
-    if (spaceBelow >= cardHeightEstimate + 24) {
-      cardTop = targetRect.top + targetRect.height + 14;
+    const centeredTopForTarget = Math.max(
+      margin,
+      Math.min(
+        viewport.height - effectiveHeight - margin,
+        targetRect.top + targetRect.height / 2 - effectiveHeight / 2,
+      ),
+    );
+
+    if (spaceBelow >= effectiveHeight) {
+      cardLeft = centeredLeft;
+      cardTop = targetRect.top + targetRect.height + gap;
+    } else if (spaceAbove >= effectiveHeight) {
+      cardLeft = centeredLeft;
+      cardTop = targetRect.top - effectiveHeight - gap;
+    } else if (spaceRight >= cardWidth && spaceLeft < cardWidth) {
+      cardLeft = targetRect.left + targetRect.width + gap;
+      cardTop = centeredTopForTarget;
+    } else if (spaceLeft >= cardWidth) {
+      cardLeft = targetRect.left - cardWidth - gap;
+      cardTop = centeredTopForTarget;
     } else {
-      cardTop = Math.max(12, targetRect.top - cardHeightEstimate - 14);
+      // Tight viewport: use whichever side has the most room and let the card
+      // scroll internally instead of covering the spotlight.
+      if (spaceBelow >= spaceAbove) {
+        cardLeft = centeredLeft;
+        cardTop = targetRect.top + targetRect.height + gap;
+        maxHeight = Math.max(96, spaceBelow);
+      } else {
+        cardLeft = centeredLeft;
+        cardTop = margin;
+        maxHeight = Math.max(96, spaceAbove);
+      }
     }
+    cardLeft = Math.max(margin, Math.min(viewport.width - cardWidth - margin, cardLeft));
+    cardTop = Math.max(
+      margin,
+      Math.min(viewport.height - margin - Math.min(effectiveHeight, maxHeight), cardTop),
+    );
+    maxHeight = Math.max(96, Math.min(maxHeight, viewport.height - cardTop - margin));
   }
 
   return (
@@ -302,15 +385,16 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
       )}
 
       <div
+        ref={cardRef}
         role="dialog"
         aria-label="New player tutorial"
         aria-modal="false"
-        className="pointer-events-auto fixed rounded-2xl border border-[#d4a037]/50 bg-[#0e1014]/97 p-4 shadow-2xl"
+        className="pointer-events-auto fixed rounded-2xl border border-[#d4a037]/50 bg-[#0e1014]/97 p-3 shadow-2xl sm:p-4"
         style={{
           left: cardLeft,
           top: cardTop,
           width: cardWidth,
-          maxHeight: Math.max(180, viewport.height - cardTop - 12),
+          maxHeight,
           overflowY: 'auto',
         }}
       >

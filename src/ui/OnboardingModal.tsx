@@ -99,7 +99,7 @@ export function OnboardingModal({ profile, onComplete }: OnboardingModalProps) {
         </div>
 
         {/* Form Body */}
-        <form id="onboarding-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5">
+        <form id="onboarding-form" onSubmit={handleSubmit} className="min-h-0 flex-1 overflow-y-auto p-5 space-y-5">
           {/* 1. Display Name & Color */}
           <div className="space-y-3 rounded-xl border border-white/10 bg-[#0d1016] p-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#d4a037]">

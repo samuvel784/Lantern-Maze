@@ -20,6 +20,10 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
   const signalLimiter = new SlidingWindowRateLimiter(80, 5000);
   const voiceLimiter = new SlidingWindowRateLimiter(4, 1000);
 
+  // Abuse limits are keyed by client address, not by socket id: a reconnect
+  // gets a fresh socket id and must not reset the budget.
+  const rateKey = (socket: TypedSocket): string => socket.ip || socket.id;
+
   // Per-IP join guessing guard: failures are counted per address, not per socket,
   // so reconnecting cannot reset the budget.
   const JOIN_FAILURE_WINDOW_MS = 60_000;
@@ -89,11 +93,14 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     for (const snapshot of matchManager.expireFinishDeadlines()) {
       io.to(snapshot.matchId).emit('match:victory', snapshot);
     }
+    for (const snapshot of matchManager.expireAutoReturns()) {
+      io.to(snapshot.matchId).emit('match:state', snapshot);
+    }
   });
 
   io.on('connection', (socket: TypedSocket) => {
     socket.on('lobby:createPrivate', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many room requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -111,6 +118,8 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         payload.proceduralParams,
         payload.rules,
         payload.characterId,
+        payload.clientSessionId,
+        socket.ip,
       );
       if (res.ok && res.data) {
         socket.join(res.data.matchId);
@@ -120,7 +129,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:joinPrivate', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many join attempts. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -147,6 +156,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         payload.displayName,
         payload.colorIndex,
         payload.characterId,
+        payload.clientSessionId,
       );
       if (res.ok) {
         clearJoinFailures(socket.ip);
@@ -173,8 +183,65 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
       ack?.(res);
     });
 
+    socket.on('lobby:rejoin', (payload, ack) => {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
+        ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
+        return;
+      }
+      if (
+        !payload ||
+        typeof payload.roomCode !== 'string' ||
+        typeof payload.clientSessionId !== 'string'
+      ) {
+        ack?.({ ok: false, error: 'Invalid reconnect request.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      if (joinLockActive(socket.ip, Date.now())) {
+        ack?.({
+          ok: false,
+          error: 'Too many failed room codes. Please wait a few minutes and try again.',
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
+
+      const prevMatchId = matchManager.getMatchIdForPlayer(socket.id);
+      const prevSnap =
+        prevMatchId ? matchManager.getMatchSnapshot(prevMatchId) : undefined;
+      const prevName = prevSnap?.players.find((p) => p.id === socket.id)?.displayName;
+      const res = matchManager.rejoinMatch(
+        socket.id,
+        payload.roomCode,
+        payload.clientSessionId,
+      );
+      if (res.ok && res.data) {
+        const matchId = res.data.matchId;
+        if (prevMatchId && prevMatchId !== matchId) {
+          socket.leave(prevMatchId);
+          const postSnap = matchManager.getMatchSnapshot(prevMatchId);
+          if (prevName && postSnap) {
+            io.to(prevMatchId).emit('lobby:notice', {
+              matchId: prevMatchId,
+              text: `${prevName} left the room`,
+            });
+          }
+          if (postSnap) {
+            io.to(prevMatchId).emit('match:state', postSnap);
+          }
+        }
+        socket.join(matchId);
+        io.to(matchId).emit('match:state', res.data);
+        if (res.data.status === 'playing') {
+          socket.emit('match:started', res.data);
+        } else if (res.data.status === 'completed') {
+          socket.emit('match:victory', res.data);
+        }
+      }
+      ack?.(res);
+    });
+
     socket.on('lobby:selectMaze', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -194,7 +261,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:updateConfig', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -210,7 +277,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:setReady', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -222,7 +289,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:startMatch', (ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -234,7 +301,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:rematch', (ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -246,7 +313,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:returnToRoom', (ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -258,7 +325,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:updateIdentity', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -274,7 +341,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('lobby:kickPlayer', (payload, ack) => {
-      if (!lobbyLimiter.allow(socket.id)) {
+      if (!lobbyLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Too many requests. Please wait.', code: 'RATE_LIMITED' });
         return;
       }
@@ -314,7 +381,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('player:move', (payload) => {
-      if (!moveLimiter.allow(socket.id)) return;
+      if (!moveLimiter.allow(rateKey(socket))) return;
       if (!payload || typeof payload !== 'object') return;
 
       const update = matchManager.updatePlayerMovement(socket.id, payload);
@@ -347,7 +414,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('world:placeMarker', (payload, ack) => {
-      if (!calloutLimiter.allow(socket.id)) {
+      if (!calloutLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Marker cooldown active.', code: 'RATE_LIMITED' });
         return;
       }
@@ -367,7 +434,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('world:sendPing', (payload, ack) => {
-      if (!calloutLimiter.allow(socket.id)) {
+      if (!calloutLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Ping cooldown active.', code: 'RATE_LIMITED' });
         return;
       }
@@ -381,7 +448,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('world:activateSwitch', (payload, ack) => {
-      if (!calloutLimiter.allow(socket.id)) {
+      if (!calloutLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Please wait a moment.', code: 'RATE_LIMITED' });
         return;
       }
@@ -395,7 +462,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('chat:send', (payload, ack) => {
-      if (!chatLimiter.allow(socket.id)) {
+      if (!chatLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'You are sending messages too quickly.', code: 'RATE_LIMITED' });
         return;
       }
@@ -407,14 +474,14 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('emote:send', (payload) => {
-      if (!emoteLimiter.allow(socket.id)) return;
+      if (!emoteLimiter.allow(rateKey(socket))) return;
       if (!payload || !isEmoteKind(payload.kind)) return;
       const matchId = matchManager.getMatchIdForPlayer(socket.id);
       if (matchId) io.to(matchId).emit('emote:played', { playerId: socket.id, kind: payload.kind });
     });
 
     socket.on('callout:send', (payload, ack) => {
-      if (!calloutLimiter.allow(socket.id)) {
+      if (!calloutLimiter.allow(rateKey(socket))) {
         ack?.({ ok: false, error: 'Callout cooldown active.', code: 'RATE_LIMITED' });
         return;
       }
@@ -426,7 +493,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('webrtc:offer', (payload) => {
-      if (!signalLimiter.allow(socket.id)) return;
+      if (!signalLimiter.allow(rateKey(socket))) return;
       if (!payload || typeof payload.targetId !== 'string') return;
       const sdp = sanitizeSessionDescription(payload.sdp);
       if (!sdp) return;
@@ -439,7 +506,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('webrtc:answer', (payload) => {
-      if (!signalLimiter.allow(socket.id)) return;
+      if (!signalLimiter.allow(rateKey(socket))) return;
       if (!payload || typeof payload.targetId !== 'string') return;
       const sdp = sanitizeSessionDescription(payload.sdp);
       if (!sdp) return;
@@ -452,7 +519,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('webrtc:ice', (payload) => {
-      if (!signalLimiter.allow(socket.id)) return;
+      if (!signalLimiter.allow(rateKey(socket))) return;
       if (!payload || typeof payload.targetId !== 'string') return;
       const candidate = sanitizeIceCandidate(payload.candidate);
       if (!candidate) return;
@@ -465,7 +532,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
     });
 
     socket.on('webrtc:voiceState', (payload) => {
-      if (!voiceLimiter.allow(socket.id)) return;
+      if (!voiceLimiter.allow(rateKey(socket))) return;
       const matchId = matchManager.getMatchIdForPlayer(socket.id);
       if (!matchId) return;
       socket.to(matchId).emit('webrtc:peerVoiceState', {
@@ -478,13 +545,6 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
 
     socket.on('disconnect', () => {
       leaveCurrentRoom(socket);
-      chatLimiter.clear(socket.id);
-      calloutLimiter.clear(socket.id);
-      lobbyLimiter.clear(socket.id);
-      moveLimiter.clear(socket.id);
-      emoteLimiter.clear(socket.id);
-      signalLimiter.clear(socket.id);
-      voiceLimiter.clear(socket.id);
     });
   });
 }
