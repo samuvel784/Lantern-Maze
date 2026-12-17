@@ -841,6 +841,15 @@ export function SettingsScreen({
               onChange={(v) => updateField('sfxVolume', v)}
             />
             <SliderRow
+              label="Voice Chat Volume"
+              value={settings.voiceVolume}
+              min={0}
+              max={1}
+              step={0.05}
+              display={`${Math.round(settings.voiceVolume * 100)}%`}
+              onChange={(v) => updateField('voiceVolume', v)}
+            />
+            <SliderRow
               label="Weather & Wind Ambience"
               value={settings.ambientVolume}
               min={0}

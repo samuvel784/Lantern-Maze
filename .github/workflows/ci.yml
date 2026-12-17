@@ -33,3 +33,15 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+      - name: Production dependency audit
+        run: npm audit --omit=dev
+
+      - name: Worker end-to-end
+        run: |
+          npx wrangler dev --port 8787 > wrangler.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8787/health > /dev/null; then break; fi
+            sleep 2
+          done
+          npm run test:worker

@@ -325,6 +325,8 @@ export interface PlayerSettings {
   ambientVolume: number;
   torchCrackleVolume: number;
   sfxVolume: number;
+  /** Loudness of teammates' peer-to-peer voice chat (separate from game SFX). */
+  voiceVolume: number;
   footstepSound: FootstepSoundStyle;
   uiSounds: boolean;
   muted: boolean;
@@ -381,6 +383,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   ambientVolume: 0.55,
   torchCrackleVolume: 0.4,
   sfxVolume: 0.9,
+  voiceVolume: 0.85,
   footstepSound: 'soft_leather',
   uiSounds: true,
   muted: false,
@@ -660,6 +663,7 @@ export function loadSettings(
         DEFAULT_SETTINGS.torchCrackleVolume,
       ),
       sfxVolume: clampUnit(parsed.sfxVolume, DEFAULT_SETTINGS.sfxVolume),
+      voiceVolume: clampUnit(parsed.voiceVolume, DEFAULT_SETTINGS.voiceVolume),
       footstepSound: sanitizeFootstepSound(parsed.footstepSound),
       uiSounds: typeof parsed.uiSounds === 'boolean' ? parsed.uiSounds : DEFAULT_SETTINGS.uiSounds,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,

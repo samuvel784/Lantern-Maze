@@ -1,4 +1,4 @@
-# Performance report and real-device test plan
+﻿# Performance report and real-device test plan
 
 Two different things live in this file:
 
@@ -31,31 +31,31 @@ npm run dev
 npm run perf
 ```
 
-### Results (single run, headless)
+### Results (re-measured 2026-12-17, single run, headless)
 
 | Scenario | CPU throttle | Tier | FPS | p95 frame | Draw calls | Triangles | Pixel ratio | Adaptive scale | JS heap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Desktop 1280×720 @1x | ×1 | low | 105 | 12.8 ms | 137 | 25,636 | 1.00 | 1.00 | 35.1 MB |
-| Desktop 1280×720 @1x | ×1 | medium | 110 | 13.1 ms | 144 | 17,688 | 1.00 | 1.00 | 42.7 MB |
-| Desktop 1280×720 @1x | ×1 | high | 102 | 13.7 ms | 144 | 17,904 | 1.00 | 1.00 | 45.5 MB |
-| Laptop 1024×600 @1x | ×2 | low | 119 | 8.9 ms | 143 | 17,532 | 1.00 | 1.00 | 32.4 MB |
-| Laptop 1024×600 @1x | ×2 | medium | 113 | 11.1 ms | 144 | 17,688 | 1.00 | 1.00 | 43.4 MB |
-| Laptop 1024×600 @1x | ×2 | high | 101 | 15.3 ms | 144 | 17,904 | 1.00 | 1.00 | 33.4 MB |
-| Phone 844×390 @3x | ×4 | low | 36 | 38.2 ms | 145 | 17,704 | 1.05 | 0.70 | 42.6 MB |
-| Phone 844×390 @3x | ×4 | medium | 27 | 40.0 ms | 127 | 17,500 | 0.90 | 0.55 | 39.7 MB |
-| Phone 844×390 @3x | ×4 | high | 73 | 25.0 ms | 146 | 18,076 | 0.90 | 0.55 | 55.2 MB |
-| Small phone 640×360 @2x | ×6 | low | 33 | 33.7 ms | 124 | 17,172 | 0.90 | 0.55 | 41.0 MB |
-| Small phone 640×360 @2x | ×6 | medium | 38 | 41.5 ms | 126 | 17,328 | 0.90 | 0.55 | 41.2 MB |
-| Small phone 640×360 @2x | ×6 | high | 37 | 33.4 ms | 126 | 17,328 | 0.90 | 0.55 | 56.3 MB |
+| Desktop 1280x720 @1x | x1 | low | 115 | 10.8 ms | 144 | 25,356 | 1.00 | 1.00 | 50.3 MB |
+| Desktop 1280x720 @1x | x1 | medium | 119 | 8.8 ms | 115 | 16,456 | 1.00 | 1.00 | 57.3 MB |
+| Desktop 1280x720 @1x | x1 | high | 115 | 8.9 ms | 115 | 16,648 | 1.00 | 1.00 | 58.6 MB |
+| Laptop 1024x600 @1x | x2 | low | 117 | 9.0 ms | 114 | 16,108 | 1.00 | 1.00 | 61.6 MB |
+| Laptop 1024x600 @1x | x2 | medium | 113 | 11.4 ms | 115 | 16,456 | 1.00 | 1.00 | 39.8 MB |
+| Laptop 1024x600 @1x | x2 | high | 112 | 11.3 ms | 115 | 16,648 | 1.00 | 1.00 | 41.0 MB |
+| Phone 844x390 @3x | x4 | low | 114 | 8.9 ms | 115 | 16,140 | 1.00 | 1.00 | 39.4 MB |
+| Phone 844x390 @3x | x4 | medium | 112 | 9.1 ms | 116 | 16,488 | 1.00 | 1.00 | 55.2 MB |
+| Phone 844x390 @3x | x4 | high | 110 | 11.6 ms | 116 | 16,680 | 1.00 | 1.00 | 52.5 MB |
+| Small phone 640x360 @2x | x6 | low | 39 | 33.5 ms | 114 | 16,108 | 1.20 | 0.80 | 41.3 MB |
+| Small phone 640x360 @2x | x6 | medium | 42 | 33.3 ms | 115 | 16,456 | 1.20 | 0.80 | 36.4 MB |
+| Small phone 640x360 @2x | x6 | high | 43 | 25.2 ms | 115 | 16,648 | 1.20 | 0.80 | 34.5 MB |
 
 ### What the numbers say
 
-- **Desktop and laptop have wide headroom.** Every tier holds a p95 frame at 15 ms or better with 1× DPR, pulling 100–119 FPS (headless is not vsync-capped, so >60 means spare time). Adaptive scaling never had to engage.
-- **Draw calls are essentially tier-independent** (124–146) and triangle counts sit around 17k–26k. Tier changes affect pixel ratio, shadow radius and torch light count; geometry batching is already the dominant factor. This means lowering the tier on a real phone helps fill rate and lights more than CPU submission.
-- **Emulated phones are the weak case.** With ×4–×6 CPU throttling the loop drops to 27–73 FPS and the adaptive scaler falls to 0.55 scale (the floor) then has nowhere left to go. The medium-tier 27 FPS row is a scheduling outlier: with three tiers measured back-to-back the samples are noisy, and once scale hits 0.55 all tiers render the same 759×350 buffer.
-- **Memory stays flat.** Heap stayed between 32 MB and 56 MB across twelve measurements, with no upward trend, which is consistent with the disposal work in `GameEngine.dispose()` and the maze scene teardown.
-- **Anomaly worth remembering:** the low tier reports more triangles on desktop (25.6k vs 17.7k) because the shadow partition keeps more walls in the shadow-casting set. Tier choice is not a simple triangle-count dial.
-
+- **Desktop, laptop and the 844x390 phone scenario have wide headroom.** Every tier holds a p95 frame at 12 ms or better, pulling 110-119 FPS (headless is not vsync-capped, so >60 means spare time). Adaptive scaling stays at 1.00.
+- **Draw calls are essentially tier-independent** (114-116, with the low-tier desktop shadow partition at 144) and triangle counts sit around 16k-25k. Tier changes affect pixel ratio, shadow radius and torch light count; geometry batching is already the dominant factor. Lowering the tier on a real phone helps fill rate and lights more than CPU submission.
+- **The smallest, hardest-throttled scenario is the weak case.** At 640x360 @2x with CPU x6, the loop runs 39-43 FPS with p95 25-34 ms and the adaptive scaler settles at 0.80. That is above the 30 FPS minimum target in this headless CPU-throttled run, but still requires real-phone verification because CPU throttling is not GPU throttling.
+- **Memory stays flat.** Heap stayed between 34 MB and 62 MB across twelve measurements, with no upward trend, which is consistent with the disposal work in `GameEngine.dispose()` and the maze scene teardown.
+- **Anomaly worth remembering:** the low tier reports more triangles on desktop (25.4k vs 16.5k) because the shadow partition keeps more walls in the shadow-casting set. Tier choice is not a simple triangle-count dial.
+- **Four-player cap applies to every mode, including Royale.** The old 7-player Royale stress row no longer applies; a full room is 4 players.
 ### Limits of these numbers
 
 - Headless Chrome has no compositor vsync, no thermal throttling and a desktop GPU; FPS above 60 is not a real-device result.

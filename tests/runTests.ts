@@ -617,9 +617,9 @@ async function run(): Promise<void> {
     assert.equal(out!.snapshot!.players.length, 1);
   });
 
-  // 7b. Maze Royale: 7 players, safe spawns, placements, finish window, DNF
-  await test('Maze Royale holds 7 players with safe unique spawns, ranks finishers, and ends after the finish window', async () => {
-    assert.equal(ROYALE_MAX_PLAYERS, 7);
+  // 7b. Maze Royale: 4 players, safe spawns, placements, finish window, DNF
+  await test('Maze Royale holds 4 players with safe unique spawns, ranks finishers, and ends after the finish window', async () => {
+    assert.equal(ROYALE_MAX_PLAYERS, 4);
     for (const maze of MAZES) {
       const points = Array.from({ length: ROYALE_MAX_PLAYERS }, (_, i) =>
         getSpawnWorldPosition(maze, i, 0, ROYALE_MAX_PLAYERS),
@@ -650,22 +650,23 @@ async function run(): Promise<void> {
     const mm = new MatchManager();
     const created = mm.createPrivateMatch('h', 'maze_001', 'Host', 0, undefined, { royale: true, relicHunt: false });
     assert.ok(created.ok);
-    assert.equal(created.data!.maxPlayers, 7);
+    assert.equal(created.data!.maxPlayers, 4);
     const code = created.data!.roomCode!;
-    for (let i = 1; i < 7; i++) {
+    for (let i = 1; i < 4; i++) {
       const joined = mm.joinPrivateMatch(`g${i}`, code, `Guest${i}`, i);
       assert.ok(joined.ok, `guest ${i} joins`);
     }
-    const eighth = mm.joinPrivateMatch('g8', code, 'Guest8', 7);
-    assert.equal(eighth.ok, false);
-    assert.equal(eighth.code, 'ROOM_FULL');
+    const fifth = mm.joinPrivateMatch('g5', code, 'Guest5', 4);
+    assert.equal(fifth.ok, false);
+    assert.equal(fifth.code, 'ROOM_FULL');
 
-    // Cannot drop back to co-op while more than 4 players are inside
+    // With four players the room can still switch between co-op and Royale.
     const downgrade = mm.updateLobbyConfig('h', { rules: { royale: false } });
-    assert.equal(downgrade.ok, false);
-    assert.equal(downgrade.code, 'TOO_MANY_PLAYERS');
+    assert.equal(downgrade.ok, true, downgrade.error);
+    const upgrade = mm.updateLobbyConfig('h', { rules: { royale: true } });
+    assert.equal(upgrade.ok, true, upgrade.error);
 
-    for (let i = 1; i < 7; i++) assert.ok(mm.setReady(`g${i}`, true).ok);
+    for (let i = 1; i < 4; i++) assert.ok(mm.setReady(`g${i}`, true).ok);
     const started = mm.startMatch('h');
     assert.ok(started.ok);
     assert.equal(started.data!.finishInMs, undefined, 'no countdown before the first escape');
@@ -730,15 +731,15 @@ async function run(): Promise<void> {
       'finish countdown starts at the first escape',
     );
     await new Promise((r) => setTimeout(r, 25));
-    escape('g5', 1);
+    escape('g2', 1);
     const afterSecond = mm.getMatchSnapshot(started.data!.matchId)!;
-    assert.equal(afterSecond.players.find((p) => p.id === 'g5')!.placement, 2);
+    assert.equal(afterSecond.players.find((p) => p.id === 'g2')!.placement, 2);
     assert.equal(afterSecond.status, 'playing');
     const g3 = afterSecond.players.find((p) => p.id === 'g3')!;
-    const g5 = afterSecond.players.find((p) => p.id === 'g5')!;
+    const g2 = afterSecond.players.find((p) => p.id === 'g2')!;
     assert.equal(g3.exitTimeMs, firstExitMs, 'an earlier racer’s time is not overwritten by later finishers');
     assert.ok(
-      typeof g5.exitTimeMs === 'number' && g5.exitTimeMs > firstExitMs,
+      typeof g2.exitTimeMs === 'number' && g2.exitTimeMs > firstExitMs,
       'Maze Royale keeps individual race finish times',
     );
 
@@ -748,7 +749,7 @@ async function run(): Promise<void> {
     assert.equal(ended.length, 1);
     assert.equal(ended[0].status, 'completed');
     const dnf = ended[0].players.filter((p) => !p.reachedExit);
-    assert.equal(dnf.length, 5);
+    assert.equal(dnf.length, 2);
     assert.ok(dnf.every((p) => p.placement === undefined));
     assert.equal(ended[0].winnerName, 'Guest3');
 
@@ -1274,6 +1275,16 @@ async function run(): Promise<void> {
     assert.equal(webrtc.toggleSpeaker(), true);
     assert.equal(webrtc.getStatus().speakerEnabled, true);
     assert.ok(webrtc.getPeerVolume('peer-a') > 0.85);
+
+    // Separate voice-chat output level applies on top of proximity attenuation.
+    assert.equal(webrtc.getVoiceVolume(), 1);
+    webrtc.setVoiceVolume(0.5);
+    assert.equal(webrtc.getVoiceVolume(), 0.5);
+    webrtc.setVoiceVolume(4);
+    assert.equal(webrtc.getVoiceVolume(), 1, 'voice volume clamps to 1');
+    webrtc.setVoiceVolume(-2);
+    assert.equal(webrtc.getVoiceVolume(), 0, 'voice volume clamps to 0');
+    webrtc.setVoiceVolume(1);
 
     // Disable proximity -> restores 1.0 volume
     webrtc.setProximityEnabled(false);
@@ -2724,6 +2735,21 @@ async function run(): Promise<void> {
   });
 
   // 39b. Reconnect/rejoin, kick integrity, rule-change position reset and co-op PB guard.
+  await test('Voice volume setting defaults safely, migrates old saves and clamps bad values', () => {
+    const storage = createMemoryStorage();
+    assert.equal(loadSettings(storage).voiceVolume, 0.85);
+    storage.setItem(
+      'labyrinth_brass_stone_settings_v4',
+      JSON.stringify({ displayName: 'OldSave', masterVolume: 0.6 }),
+    );
+    assert.equal(loadSettings(storage).voiceVolume, 0.85, 'missing voiceVolume migrates to the default');
+    storage.setItem(
+      'labyrinth_brass_stone_settings_v4',
+      JSON.stringify({ voiceVolume: 9 }),
+    );
+    assert.equal(loadSettings(storage).voiceVolume, 1, 'out-of-range voiceVolume is clamped');
+  });
+
   await test('A reconnecting player reclaims their live seat by session id; kicks are locked during a run and bans survive a socket change', () => {
     const mm = new MatchManager();
     const room = mm.createPrivateMatch(

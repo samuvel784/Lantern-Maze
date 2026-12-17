@@ -118,7 +118,7 @@ export interface MazeRuleConfig {
   timeOfDay: TimeOfDayPreset;
   weatherOverride: WeatherOverride;
   ghostEnabled: boolean;
-  /** Maze Royale: up to 7 players race the same maze; first to escape wins, the rest are ranked. */
+  /** Maze Royale: up to 4 players race the same maze; first to escape wins, the rest are ranked. */
   royale: boolean;
 }
 

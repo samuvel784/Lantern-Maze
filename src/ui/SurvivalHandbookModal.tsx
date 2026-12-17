@@ -1037,7 +1037,7 @@ export function SurvivalHandbookModal({
                 <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
                   <div className="flex items-center gap-2">
                     <Zap className="h-4 w-4 text-[#f7b08a]" />
-                    <h4 className="font-bold text-[#f2ece1]">3. Maze Royale (up to 7 players)</h4>
+                    <h4 className="font-bold text-[#f2ece1]">3. Maze Royale (up to 4 players)</h4>
                   </div>
                   <p className="text-[#b8a88a] leading-relaxed text-[11px]">
                     The host turns on Royale in the lobby. Everyone starts together and races to the

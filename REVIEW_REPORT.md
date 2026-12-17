@@ -37,7 +37,7 @@ playthrough of all 30 levels.
 | `/privacy`, `/terms` direct URLs | Browser: standalone pages render from the URL with no game canvas | Pass |
 | Profanity filter | Unit test: plain, leet (`sh1t`), elided (`f*ck`), clean text untouched; names/chat masked | Pass |
 | Backup import | Unit test: round-trip JSON and code; corrupt, wrong-version, oversized and malicious fields rejected/sanitized | Pass |
-| Worker multiplayer | `tests/e2eWorker.ts`: connect, squad, chat relay, WebRTC relay, 7-player Royale room, cleanup | Pass |
+| Worker multiplayer | `tests/e2eWorker.ts`: connect, squad, chat relay, WebRTC relay, 4-player Royale room, cleanup | Pass |
 | Maze catalog | Existing test: 30 unique mazes, valid layouts, BFS reachability, tier rules | Pass |
 
 ## Issues found and fixed

@@ -22,9 +22,9 @@ export const DEFAULT_MAZE_RULES: MazeRuleConfig = {
   royale: false,
 };
 
-/** Co-op squads hold 4 players; Maze Royale rooms hold 7. */
+/** Every room, including Maze Royale, holds at most 4 players. */
 export const COOP_MAX_PLAYERS = 4;
-export const ROYALE_MAX_PLAYERS = 7;
+export const ROYALE_MAX_PLAYERS = 4;
 /** After the first player escapes in Maze Royale, everyone else has this long to finish. */
 export const ROYALE_FINISH_WINDOW_MS = 60_000;
 /**

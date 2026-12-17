@@ -39,9 +39,10 @@ reply rather than a paid bounty.
 
 ## Accepted risks (by design)
 
-- **No authentication or anti-bot.** Anyone with a room code can join. A kicked socket is blocked
-  from that room for its lifetime, but because there are no accounts, a reconnecting client gets a
-  new identity and can try the code again. Do not treat a squad room as private.
+- **No authentication or anti-bot.** Anyone with a room code can join. In the waiting room the host can
+  kick a player; the ban is tied to the client session (and socket) for the lifetime of the running
+  Durable Object, so a reconnect with the same tab session cannot rejoin. Because there are no accounts,
+  a different browser/tab gets a new identity and can try the code again. Do not treat a squad room as private.
 - **Modified clients can read the maze.** The maze geometry is generated in the browser, so a
   determined player can reveal the exit locally. The server still enforces movement and exit checks;
   nothing competitive or paid depends on hiding it.

@@ -30,7 +30,7 @@ Prepared for the owner (Samuvel K). Nothing here is deployed automatically.
 > • Solo, Endless and Daily runs.
 > • Relic Hunt: find the hidden marble before you leave.
 > • Ghost races: race your own best run or a friend's shared ghost.
-> • Maze Royale: up to 7 runners, first to escape wins.
+> • Maze Royale: up to 4 runners, first to escape wins.
 >
 > SQUAD CO-OP
 > Create a private room, share the six-character code or invite link, and explore with up to four friends. Text chat, quick callouts, map pings and optional peer-to-peer voice keep the team together.

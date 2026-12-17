@@ -17,7 +17,7 @@ function courtyardCells(maze: MazeDefinition): GridCoord[] {
 
 /**
  * World position for the player with the given spawn slot. The first slots use the maze's own spawn cells;
- * extra slots (Maze Royale supports 7 players) use the remaining free courtyard cells, then share a cell
+ * extra slots (up to the 4-player room cap) use the remaining free courtyard cells, then share a cell
  * with a small offset, so nobody ever spawns inside a wall or on top of another player.
  */
 export function getSpawnWorldPosition(

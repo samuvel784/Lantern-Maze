@@ -1419,7 +1419,7 @@ export class GameEngine {
           opts.maze,
           0,
           PLAYER_EYE_HEIGHT,
-          rules.royale ? 7 : 4,
+          4,
         );
     this.playerController.setPose(spawnPos.x, spawnPos.z, Math.PI, 0);
 
@@ -1511,7 +1511,7 @@ export class GameEngine {
           opts.maze,
           0,
           PLAYER_EYE_HEIGHT,
-          rules.royale ? 7 : 4,
+          4,
         );
 
     if (this.mode !== 'preparing') {

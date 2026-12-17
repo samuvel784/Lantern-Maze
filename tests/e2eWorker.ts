@@ -90,7 +90,7 @@ try {
   await new Promise((r) => setTimeout(r, 300));
   const end = await health();
   assert.equal(end.connections, base.connections, 'server cleans up closed connections');
-  // Maze Royale: 7 players fit, an 8th is refused
+  // Maze Royale: 4 players fit, a 5th is refused
   const racers: Client[] = [];
   const host = await connect();
   racers.push(host);
@@ -99,12 +99,12 @@ try {
       'lobby:createPrivate',
       { mazeId: 'maze_002', displayName: 'RoyaleHost', colorIndex: 0, rules: { royale: true } },
       (res) => {
-        assert.equal(res.data!.maxPlayers, 7);
+        assert.equal(res.data!.maxPlayers, 4);
         resolve(res.data!.roomCode!);
       },
     ),
   );
-  for (let i = 1; i < 7; i++) {
+  for (let i = 1; i < 4; i++) {
     const g = await connect();
     racers.push(g);
     await new Promise<void>((resolve) =>
@@ -117,13 +117,13 @@ try {
   const extra = await connect();
   racers.push(extra);
   const refused = await new Promise<{ ok: boolean; code?: string }>((resolve) =>
-    extra.emit('lobby:joinPrivate', { roomCode: royaleCode, displayName: 'Late', colorIndex: 7 }, (res) => resolve(res)),
+    extra.emit('lobby:joinPrivate', { roomCode: royaleCode, displayName: 'Late', colorIndex: 4 }, (res) => resolve(res)),
   );
   assert.equal(refused.ok, false);
   assert.equal(refused.code, 'ROOM_FULL');
   racers.forEach((r) => r.disconnect());
 
-  console.log('PASS: Worker end-to-end: connect, private squad, chat relay, WebRTC relay, rename sync, room reset, 7-player Royale room, cleanup');
+  console.log('PASS: Worker end-to-end: connect, private squad, chat relay, WebRTC relay, rename sync, room reset, 4-player Royale room, cleanup');
   process.exit(0);
 } catch (err) {
   console.error('FAIL:', err);

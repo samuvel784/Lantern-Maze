@@ -701,7 +701,7 @@ export function LobbyHub({
                   {Array.from(
                     // Before a room exists there is no snapshot: preview the cap
                     // the current rules will actually use.
-                    { length: match?.maxPlayers ?? (rules.royale ? 7 : 4) },
+                    { length: match?.maxPlayers ?? 4 },
                     (_, idx) => {
                     const player = match
                       ? match.players[idx]
@@ -1245,7 +1245,7 @@ export function LobbyHub({
                     type="button"
                     disabled={!isHost}
                     onClick={() => onChangeRules({ ...rules, royale: !rules.royale })}
-                    title="Maze Royale: in a squad room, up to 7 players race the same maze. First to escape wins; everyone else has 60 seconds. In a solo run, three rival runners race you."
+                    title="Maze Royale: in a squad room, up to 4 players race the same maze. First to escape wins; everyone else has 60 seconds. In a solo run, three rival runners race you."
                     className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-semibold transition-colors disabled:opacity-60 ${
                       rules.royale
                         ? 'border-[#f97316]/60 bg-[#1f120a] text-[#fdba74]'

@@ -179,7 +179,7 @@ const FEATURE_TIPS: Record<FeatureTipKey, { title: string; text: string }> = {
   },
   royale: {
     title: 'Maze Royale',
-    text: 'Up to 7 players race the same maze. The first escape starts a 60-second window for everyone else.',
+    text: 'Up to 4 players race the same maze. The first escape starts a 60-second window for everyone else.',
   },
   daily: {
     title: 'Daily Challenge',
@@ -1102,6 +1102,7 @@ export default function App() {
       setVoiceStatus(status);
     });
     webrtc.setProximityEnabled(settingsRef.current.proximityVoice);
+    webrtc.setVoiceVolume(settingsRef.current.voiceVolume);
     webrtcRef.current = webrtc;
 
     const engine = new GameEngine(
@@ -1445,6 +1446,7 @@ export default function App() {
     saveSettings(next);
     audioRef.current?.applySettings(next);
     webrtcRef.current?.setProximityEnabled(next.proximityVoice);
+    webrtcRef.current?.setVoiceVolume(next.voiceVolume);
     engineRef.current?.applySettings(next);
   }, []);
 

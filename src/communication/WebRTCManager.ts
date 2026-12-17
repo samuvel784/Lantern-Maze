@@ -124,7 +124,7 @@ export const STUN_ONLY_ICE_SERVERS: readonly RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
-const MAX_REMOTE_PEERS = 6; // Maze Royale holds up to 7 players (self + 6 peers)
+const MAX_REMOTE_PEERS = 3; // Every room, including Maze Royale, holds at most 4 players (self + 3 peers)
 const STATS_POLL_INTERVAL_MS = 2000;
 
 interface PeerEntry {
@@ -179,6 +179,22 @@ export class WebRTCManager {
     private readonly audio: AudioManager | null,
     private readonly onStatusChange: (status: VoiceStatusSnapshot) => void,
   ) {}
+
+  /** 0..1 output level for remote voice chat, applied on top of proximity attenuation. */
+  private voiceVolume = 1;
+
+  setVoiceVolume(volume: number): void {
+    const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+    if (this.voiceVolume === clamped) return;
+    this.voiceVolume = clamped;
+    for (const peerId of this.peers.keys()) {
+      this.applyAudioElementVolume(peerId);
+    }
+  }
+
+  getVoiceVolume(): number {
+    return this.voiceVolume;
+  }
 
   setProximityEnabled(enabled: boolean): void {
     this.proximityEnabled = enabled;
@@ -1011,13 +1027,14 @@ export class WebRTCManager {
         entry.lastLowpassCutoffHz = 16000;
         entry.lastPan = 0;
       }
+      const output = vol * this.voiceVolume;
       this.audio?.applyPeerVoiceAttenuation(peerId, {
-        volume: vol,
+        volume: output,
         lowpassCutoffHz: 16000,
         pan: 0,
       });
       if (entry) {
-        entry.audioEl.volume = vol;
+        entry.audioEl.volume = output;
       }
       return vol;
     }
@@ -1029,13 +1046,14 @@ export class WebRTCManager {
     }
 
     const effectiveVol = speakerBlocked || localMuted ? 0 : attenuation.volume;
+    const outputVol = effectiveVol * this.voiceVolume;
     this.audio?.applyPeerVoiceAttenuation(peerId, {
-      volume: effectiveVol,
+      volume: outputVol,
       lowpassCutoffHz: attenuation.lowpassCutoffHz,
       pan: attenuation.pan,
     });
     if (entry) {
-      entry.audioEl.volume = effectiveVol;
+      entry.audioEl.volume = outputVol;
     }
     return effectiveVol;
   }
@@ -1047,12 +1065,13 @@ export class WebRTCManager {
       entry.lastLowpassCutoffHz = 16000;
       entry.lastPan = 0;
       const effectiveVol = !this.speakerEnabled || this.isPeerVoiceSilenced(peerId) ? 0 : 1.0;
+      const outputVol = effectiveVol * this.voiceVolume;
       this.audio?.applyPeerVoiceAttenuation(peerId, {
-        volume: effectiveVol,
+        volume: outputVol,
         lowpassCutoffHz: 16000,
         pan: 0,
       });
-      entry.audioEl.volume = effectiveVol;
+      entry.audioEl.volume = outputVol;
     }
   }
 
@@ -1066,9 +1085,10 @@ export class WebRTCManager {
     if (!entry) return;
     const effective =
       !this.speakerEnabled || this.isPeerVoiceSilenced(peerId) ? 0 : entry.lastProximityVolume;
-    entry.audioEl.volume = effective;
+    const output = effective * this.voiceVolume;
+    entry.audioEl.volume = output;
     this.audio?.applyPeerVoiceAttenuation(peerId, {
-      volume: effective,
+      volume: output,
       lowpassCutoffHz: entry.lastLowpassCutoffHz,
       pan: entry.lastPan,
     });
