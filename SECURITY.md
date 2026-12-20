@@ -1,10 +1,10 @@
 # Security policy
 
 Lantern Maze is a free, client-side 3D game with a lightweight multiplayer relay. There are no
-accounts, no database and no payments, so there is no customer data or money to steal. The most
-realistic abuse is **availability**: flooding the multiplayer relay or burning the free Cloudflare
-quota. This document lists what is protected, what is intentionally accepted, and how to report a
-problem.
+accounts and no payments; the only durable server-side data is the capped, 30-day player report queue
+described below, so there is no customer data or money to steal. The most realistic abuse is
+**availability**: flooding the multiplayer relay or burning the free Cloudflare quota. This document
+lists what is protected, what is intentionally accepted, and how to report a problem.
 
 ## Reporting a vulnerability
 
@@ -31,6 +31,15 @@ reply rather than a paid bounty.
   per-socket frame rate are capped.
 - **Room and generation budgets.** Active rooms, room creation and procedural maze generation are
   capped; generated mazes are cached and seeds/sizes/difficulties/themes are whitelisted.
+- **Player reports and moderation.** `moderation:reportPlayer` is rate-limited (4 per minute per
+  client), only accepts a same-room target, strips control/invisible/HTML characters, and stores a
+  structured report in the `GameHub` Durable Object (SQLite backend). Reports contain no IP address,
+  socket id, chat history or voice audio; they expire after 30 days and are capped at 200 (oldest
+  dropped first). The local profile id (`EXP-[A-Z0-9]{4,16}`) is a random, non-authenticating label,
+  never trusted as identity for kicks/bans. Moderation HTTP routes require a constant-time bearer
+  check against the `REPORT_ADMIN_TOKEN` Worker secret, fail closed with `503` when unset, and send
+  `Cache-Control: no-store` / `nosniff`. Blocked players are remembered only on the player's device
+  (and in their own backup); blocking tears down voice/WebRTC signalling to that peer.
 - **Transport/headers.** WebSocket origins are allowlisted, responses carry `nosniff`,
   `Referrer-Policy`, HSTS, COOP/CORP, `X-Frame-Options`, a restrictive `Permissions-Policy` and a
   CSP that only permits same-origin code plus the Cloudflare Web Analytics beacon.
@@ -49,8 +58,14 @@ reply rather than a paid bounty.
 - **Local progress can be edited.** There is no ranking, currency or reward server-side.
 - **Peer-to-peer voice reveals your IP to squad mates.** This is inherent to free STUN-only WebRTC
   and is described in the Privacy page. TURN relaying would require a paid service and is not used.
-- **Abuse handling is per-instance memory.** Limits reset when the Durable Object restarts and there
-  is no persistent ban list. Cloudflare's own edge filtering and account controls are the outer layer.
+- **Abuse handling is per-instance memory for live rooms.** Kick/ban and rate limits reset when the
+  Durable Object restarts and there is no global ban list. Player reports are the only persistent
+  moderation data (30-day retention, 200-report cap) and are visible only with the admin secret.
+  Cloudflare's own edge filtering and account controls are the outer layer.
+- **Blocking is client-side.** A block hides a player's chat, callouts, emotes and voice on the device
+  that applied it and tears down direct voice signalling; it cannot stop a determined blocked player
+  from joining a room with a new session, and the other player is not notified. Use host kick for
+  room-level removal.
 - **Analytics is aggregate.** Cloudflare Web Analytics is cookieless and does not identify players.
 - **Build-tool advisories do not ship.** `npm audit --omit=dev` reports 0 vulnerabilities. `npm audit`
   currently lists moderate advisories in `vite-plugin-pwa`'s build chain (`workbox-build` → `glob` →
@@ -66,6 +81,8 @@ reply rather than a paid bounty.
   at values you can afford on the free plan.
 - Enable GitHub Dependabot alerts, security updates, secret scanning with push protection, CodeQL and
   branch protection on `main` (the workflow files in `.github/` are ready).
+- Set `REPORT_ADMIN_TOKEN` with `npx wrangler secret put REPORT_ADMIN_TOKEN` using a long random value,
+  never commit it, and rotate it if a device is lost. Without it the moderation routes stay disabled.
 - Run `npm run lint`, `npm test`, `npm run build` and `npm audit --omit=dev` before a release.
 
 ## Supported versions

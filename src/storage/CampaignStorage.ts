@@ -138,7 +138,8 @@ export function recordCampaignCompletion(
   isNewBest: boolean;
   previousBestMs?: number;
 } {
-  const target = getMazeById(mazeId);
+  const isStoryMaze = MAZES.some((maze) => maze.id === mazeId);
+  const target = isStoryMaze ? getMazeById(mazeId) : undefined;
   if (!target || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
     return { progress, isNewBest: false };
   }

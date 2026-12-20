@@ -1,4 +1,4 @@
-﻿# Performance report and real-device test plan
+# Performance report and real-device test plan
 
 Two different things live in this file:
 
@@ -164,3 +164,25 @@ Run each row on the listed hardware and write the result in the table. Do not ma
 - The 41×41 and 33×33 maze geometries in the benchmark harness.
 - Voice quality across real NATs (no TURN by design) and on iOS Safari.
 - iOS Safari specifically: no run on this machine, and its WebGL and Web Audio behaviour differs from Chrome.
+
+## 5. Phase 3 bundle split (measured 2026-12-18)
+
+This is a production `npm run build` comparison, not a physical-phone measurement.
+
+| Asset | Before Phase 3 | After Phase 3 | Loading |
+| --- | --- | --- | --- |
+| Main app chunk (`index-*.js`) | 610.75 kB raw / ~160 kB gzip | 354.20 kB raw / 89.10 kB gzip | First load |
+| Three.js vendor (`three-*.js`) | 561.84 kB / 138.83 kB gzip | 561.84 kB / 138.83 kB gzip | Vendor, split already |
+| React vendor (`react-*.js`) | 210.39 kB / 65.73 kB gzip | 210.39 kB / 65.73 kB gzip | Vendor, split already |
+| `GameEngine` chunk | Bundled into main | 173.83 kB / 49.39 kB gzip | Async after app mount |
+| `AudioManager` chunk | Bundled into main | 42.98 kB / 10.32 kB gzip | Async after app mount |
+| `WebRTCManager` chunk | Bundled into main | 18.44 kB / 5.17 kB gzip | Async after app mount |
+| `NetworkClient` chunk | Bundled into main | 10.26 kB / 3.20 kB gzip | Async after app mount |
+| Handbook shell (`SurvivalHandbookModal-*.js`) | 61.06 kB / 12.48 kB gzip | 22.78 kB / 6.59 kB gzip | Lazy when opened |
+| Handbook pages 1-7 | Bundled into handbook shell | 2.50-12.63 kB each (0.89-2.55 kB gzip) | Lazy per page; prefetched 250 ms after open |
+
+- Main chunk falls from 610.75 kB to 354.20 kB raw (about 42% smaller; gzip 160 kB to 89.11 kB).
+- The `three` vendor chunk is now the only chunk over Vite's 500 kB warning threshold.
+- The service worker still precaches every emitted JS chunk (41 entries, 2061.77 KiB) so offline use works; the saving is in parse/evaluation and first-load work before the splash/lobby, not in install-precache bytes. Audio MP3s stay outside the precache.
+- Runtime smoke check (production build, headless Chrome, viewport 1280x720, not a phone): lobby reached with WebGL canvas, lazy engine/audio/WebRTC/network chunks loaded, all seven handbook pages opened via Next, quick-ref search filtered and cleared, solo match reached the HUD, and no app console errors or CSP violations were recorded. The only ignored console errors were Cloudflare Web Analytics rejecting the localhost origin, as already documented in section 2.
+- Existing headless FPS/memory numbers in section 1 were not re-measured after this split; physical-device performance and audio listening tests remain unverified.

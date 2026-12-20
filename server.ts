@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { MAZES, getMazeById, getMazeSummaries } from './shared/mazeData/index.ts';
 import type { ClientToServerEvents, ServerToClientEvents } from './shared/types.ts';
 import { MatchManager } from './server/matches/MatchManager.ts';
+import { verifyAdminAuthorization } from './server/moderation/adminAuth.ts';
+import {
+  InMemoryReportStorage,
+  ReportService,
+  isPlayerReportStatus,
+} from './server/moderation/ReportStore.ts';
 import { registerSocketHandlers } from './server/networking/socketHandlers.ts';
 import { MiniIO } from './server/runtime/MiniIO.ts';
 import { attachNodeWebSocketServer } from './server/runtime/nodeWsAdapter.ts';
@@ -28,7 +34,8 @@ async function startServer() {
   const server = http.createServer(app);
   const io = new MiniIO<ClientToServerEvents, ServerToClientEvents>();
   const matchManager = new MatchManager();
-  registerSocketHandlers(io, matchManager);
+  const reportService = new ReportService(new InMemoryReportStorage());
+  registerSocketHandlers(io, matchManager, reportService);
   attachNodeWebSocketServer(io, server, '/ws');
 
   app.get('/favicon.ico', (_req, res) => {
@@ -64,6 +71,99 @@ async function startServer() {
     }
     res.json({ maze });
   });
+
+  // Local-only moderation queue for manual testing. Production uses the same
+  // storage/service inside the GameHub Durable Object and requires the
+  // REPORT_ADMIN_TOKEN Worker secret.
+  const adminToken = process.env.REPORT_ADMIN_TOKEN;
+  const requireAdmin = async (
+    req: express.Request,
+    res: express.Response,
+  ): Promise<boolean> => {
+    const auth = await verifyAdminAuthorization(req.headers.authorization, adminToken);
+    if (auth === 'unconfigured') {
+      res.status(503).set('Cache-Control', 'no-store').json({ error: 'Moderation endpoint is not configured on this server.' });
+      return false;
+    }
+    if (auth !== 'ok') {
+      res.status(401).set('Cache-Control', 'no-store').set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized.' });
+      return false;
+    }
+    return true;
+  };
+
+  const asyncRoute =
+    (fn: (req: express.Request, res: express.Response) => Promise<void>) =>
+    (req: express.Request, res: express.Response): void => {
+      void fn(req, res).catch(() => {
+        if (!res.headersSent) res.status(500).json({ error: 'Moderation queue unavailable.' });
+      });
+    };
+
+  app.get(
+    '/moderation/reports',
+    asyncRoute(async (req, res) => {
+      if (!(await requireAdmin(req, res))) return;
+      const result = await reportService.listReports({
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        limit: typeof req.query.limit === 'string' ? req.query.limit : undefined,
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.set('Cache-Control', 'no-store').json({ reports: result.data ?? [] });
+    }),
+  );
+
+  app.get(
+    '/moderation/reports/:id',
+    asyncRoute(async (req, res) => {
+      if (!(await requireAdmin(req, res))) return;
+      const report = await reportService.getReport(req.params.id);
+      if (!report) {
+        res.status(404).json({ error: 'Report not found.' });
+        return;
+      }
+      res.set('Cache-Control', 'no-store').json({ report });
+    }),
+  );
+
+  const updateReport = async (req: express.Request, res: express.Response) => {
+    if (!(await requireAdmin(req, res))) return;
+    const body = (req.body ?? {}) as { status?: unknown; note?: unknown; moderatorNote?: unknown };
+    if (body.status !== undefined && !isPlayerReportStatus(body.status)) {
+      res.status(400).json({ error: 'Status must be open, reviewed, actioned or dismissed.' });
+      return;
+    }
+    const result = await reportService.updateReport(req.params.id, {
+      status: body.status,
+      moderatorNote: body.moderatorNote !== undefined ? body.moderatorNote : body.note,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'NOT_FOUND' ? 404 : 400).json({
+        error: result.error,
+        code: result.code,
+      });
+      return;
+    }
+    res.set('Cache-Control', 'no-store').json({ report: result.data });
+  };
+  app.post('/moderation/reports/:id', asyncRoute(updateReport));
+  app.patch('/moderation/reports/:id', asyncRoute(updateReport));
+
+  app.delete(
+    '/moderation/reports/:id',
+    asyncRoute(async (req, res) => {
+      if (!(await requireAdmin(req, res))) return;
+      const deleted = await reportService.deleteReport(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Report not found.' });
+        return;
+      }
+      res.set('Cache-Control', 'no-store').json({ deleted: true, id: req.params.id });
+    }),
+  );
 
   if (!IS_PROD) {
     // If a production/preview service worker was previously registered on this

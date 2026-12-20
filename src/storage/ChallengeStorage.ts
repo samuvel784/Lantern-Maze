@@ -1,6 +1,6 @@
 import type { StorageLike } from './ProfileStorage.ts';
 
-const WEEKLY_STORAGE_KEY = 'labyrinth_weekly_challenge_v1';
+export const WEEKLY_STORAGE_KEY = 'labyrinth_weekly_challenge_v1';
 
 export interface WeeklyChallengeRecord {
   lastWeekKey: string | null;
@@ -58,34 +58,48 @@ export function isPreviousIsoWeek(previous: string | null, current: string): boo
   return curStart - prevStart === 7 * 86400000;
 }
 
+/** Validates untrusted weekly-challenge records (backups, old localStorage). */
+export function sanitizeWeeklyChallenge(raw: unknown): WeeklyChallengeRecord {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...EMPTY_WEEKLY_RECORD };
+  }
+  const parsed = raw as Partial<WeeklyChallengeRecord>;
+  const lastWeekKey =
+    typeof parsed.lastWeekKey === 'string' && parseWeekKey(parsed.lastWeekKey) !== null
+      ? parsed.lastWeekKey
+      : null;
+  return {
+    lastWeekKey,
+    streak:
+      typeof parsed.streak === 'number' && Number.isFinite(parsed.streak)
+        ? Math.max(0, Math.floor(parsed.streak))
+        : 0,
+    bestMs:
+      typeof parsed.bestMs === 'number' && Number.isFinite(parsed.bestMs) && parsed.bestMs > 0
+        ? Math.round(parsed.bestMs)
+        : null,
+  };
+}
+
 export function loadWeeklyChallenge(storage?: StorageLike | null): WeeklyChallengeRecord {
   const store = storage === undefined ? getDefaultStorage() : storage;
   if (!store) return { ...EMPTY_WEEKLY_RECORD };
   try {
     const raw = store.getItem(WEEKLY_STORAGE_KEY);
     if (!raw) return { ...EMPTY_WEEKLY_RECORD };
-    const parsed = JSON.parse(raw) as Partial<WeeklyChallengeRecord> | null;
-    if (!parsed || typeof parsed !== 'object') return { ...EMPTY_WEEKLY_RECORD };
-    return {
-      lastWeekKey: typeof parsed.lastWeekKey === 'string' ? parsed.lastWeekKey : null,
-      streak:
-        typeof parsed.streak === 'number' && Number.isFinite(parsed.streak)
-          ? Math.max(0, Math.floor(parsed.streak))
-          : 0,
-      bestMs:
-        typeof parsed.bestMs === 'number' && Number.isFinite(parsed.bestMs) && parsed.bestMs > 0
-          ? Math.round(parsed.bestMs)
-          : null,
-    };
+    return sanitizeWeeklyChallenge(JSON.parse(raw));
   } catch {
     return { ...EMPTY_WEEKLY_RECORD };
   }
 }
 
-function saveWeeklyChallenge(record: WeeklyChallengeRecord, storage?: StorageLike | null): void {
+export function saveWeeklyChallenge(
+  record: WeeklyChallengeRecord,
+  storage?: StorageLike | null,
+): void {
   const store = storage === undefined ? getDefaultStorage() : storage;
   try {
-    store?.setItem(WEEKLY_STORAGE_KEY, JSON.stringify(record));
+    store?.setItem(WEEKLY_STORAGE_KEY, JSON.stringify(sanitizeWeeklyChallenge(record)));
   } catch {
     // Ignore storage quota/restriction errors.
   }

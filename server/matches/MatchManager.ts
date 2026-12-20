@@ -46,8 +46,11 @@ import {
   sanitizeChatMessage,
   sanitizeDisplayName,
   sanitizePingLabel,
+  sanitizeProfileId,
   sanitizeRoomCode,
 } from '../validation/inputValidation.ts';
+
+export { sanitizeProfileId } from '../../shared/validation.ts';
 
 export const MAX_PLAYERS_PER_MATCH = 4;
 
@@ -346,6 +349,7 @@ export class MatchManager {
         displayName: p.displayName,
         colorIndex: p.colorIndex,
         characterId: p.characterId,
+        profileId: p.profileId,
         spawnIndex: p.spawnIndex,
         position: { ...p.position },
         yaw: p.yaw,
@@ -395,6 +399,7 @@ export class MatchManager {
     characterId?: string,
     lineupCount = MAX_PLAYERS_PER_MATCH,
     clientSessionId?: string,
+    profileId?: string,
   ): InternalPlayer {
     const worldPos = getSpawnWorldPosition(maze, spawnIndex, PLAYER_EYE_HEIGHT, lineupCount);
     const safeColor =
@@ -404,6 +409,7 @@ export class MatchManager {
     return {
       id: playerId,
       clientSessionId: sanitizeClientSessionId(clientSessionId),
+      profileId: sanitizeProfileId(profileId),
       displayName,
       colorIndex: safeColor,
       characterId: sanitizeCharacterId(characterId),
@@ -444,6 +450,7 @@ export class MatchManager {
     characterId?: string,
     clientSessionId?: string,
     clientIp?: string,
+    profileId?: string,
   ): ActionAck<MatchRoomSnapshot> {
     const nameCheck = sanitizeDisplayName(rawName);
     if (!nameCheck.valid) {
@@ -509,6 +516,7 @@ export class MatchManager {
       characterId,
       this.capacityOf(match),
       clientSessionId,
+      profileId,
     );
     match.players.set(playerId, player);
 
@@ -526,6 +534,7 @@ export class MatchManager {
     colorIndex?: number,
     characterId?: string,
     clientSessionId?: string,
+    profileId?: string,
   ): ActionAck<MatchRoomSnapshot> {
     const nameCheck = sanitizeDisplayName(rawName);
     if (!nameCheck.valid) {
@@ -587,6 +596,7 @@ export class MatchManager {
       characterId,
       this.capacityOf(match),
       clientSessionId,
+      profileId,
     );
     match.players.set(playerId, player);
     this.playerToMatch.set(playerId, matchId);
@@ -1727,6 +1737,53 @@ export class MatchManager {
   getMatchSnapshot(matchId: string): MatchRoomSnapshot | undefined {
     const match = this.matches.get(matchId);
     return match ? this.toSnapshot(match) : undefined;
+  }
+
+  /**
+   * Server-derived facts for a player report. The reporter and target must both
+   * be in the same active room; names and profile ids never come from the
+   * reporting client. Socket ids and IP addresses are intentionally not returned.
+   */
+  getReportContext(
+    reporterId: string,
+    targetPlayerId: unknown,
+  ): ActionAck<{
+    matchId: string;
+    roomCode?: string;
+    reporter: { profileId?: string; displayName: string };
+    target: { profileId?: string; displayName: string };
+  }> {
+    const match = this.getMatchForPlayer(reporterId);
+    if (!match) {
+      return { ok: false, error: 'You are not in an active room.', code: 'NOT_IN_MATCH' };
+    }
+    if (typeof targetPlayerId !== 'string' || !targetPlayerId.trim()) {
+      return { ok: false, error: 'Select a player to report.', code: 'BAD_PAYLOAD' };
+    }
+    if (targetPlayerId === reporterId) {
+      return { ok: false, error: 'You cannot report yourself.', code: 'INVALID_TARGET' };
+    }
+    const reporter = match.players.get(reporterId);
+    const target = match.players.get(targetPlayerId);
+    if (!reporter) {
+      return { ok: false, error: 'You are not in an active room.', code: 'NOT_IN_MATCH' };
+    }
+    if (!target) {
+      return {
+        ok: false,
+        error: 'That player is no longer in this room.',
+        code: 'PLAYER_NOT_FOUND',
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        matchId: match.matchId,
+        roomCode: match.roomCode,
+        reporter: { profileId: reporter.profileId, displayName: reporter.displayName },
+        target: { profileId: target.profileId, displayName: target.displayName },
+      },
+    };
   }
 
   getActiveMatchCount(): number {

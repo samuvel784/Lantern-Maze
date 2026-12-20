@@ -2,8 +2,50 @@ import { DurableObject } from 'cloudflare:workers';
 import { MAZES } from '../../shared/mazeData/index.ts';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types.ts';
 import { MatchManager } from '../../server/matches/MatchManager.ts';
+import { verifyAdminAuthorization } from '../../server/moderation/adminAuth.ts';
+import {
+  ReportService,
+  type ReportStorageAdapter,
+} from '../../server/moderation/ReportStore.ts';
 import { registerSocketHandlers } from '../../server/networking/socketHandlers.ts';
 import { MiniIO, normalizeClientIp } from '../../server/runtime/MiniIO.ts';
+
+const MODERATION_PATH = '/moderation/reports';
+
+function moderationJson(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders,
+    },
+  });
+}
+
+/** Durable Object storage is SQLite-backed on the free plan and survives restarts. */
+function durableReportStorage(storage: DurableObjectStorage): ReportStorageAdapter {
+  return {
+    async get<T>(key: string): Promise<T | undefined> {
+      return (await storage.get<T>(key)) ?? undefined;
+    },
+    async put<T>(key: string, value: T): Promise<void> {
+      await storage.put(key, value);
+    },
+    async delete(key: string): Promise<boolean> {
+      return storage.delete(key);
+    },
+    async list<T>(prefix: string): Promise<Array<{ key: string; value: T }>> {
+      const entries = await storage.list<T>({ prefix });
+      return Array.from(entries.entries()).map(([key, value]) => ({ key, value }));
+    },
+  };
+}
 
 interface Env {
   GAME_HUB: DurableObjectNamespace<GameHub>;
@@ -17,6 +59,8 @@ interface Env {
   MAX_CONNECTIONS_PER_IP?: string;
   /** Per-IP WebSocket upgrades per minute (default 30). */
   MAX_UPGRADES_PER_MINUTE?: string;
+  /** Secret bearer token for /moderation/reports. Set with `wrangler secret put REPORT_ADMIN_TOKEN`. */
+  REPORT_ADMIN_TOKEN?: string;
 }
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -43,14 +87,96 @@ function originAllowed(request: Request, env: Env): boolean {
 export class GameHub extends DurableObject<Env> {
   private readonly io = new MiniIO<ClientToServerEvents, ServerToClientEvents>();
   private readonly matches = new MatchManager();
+  private readonly reports: ReportService;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    registerSocketHandlers(this.io, this.matches);
+    this.reports = new ReportService(durableReportStorage(ctx.storage));
+    registerSocketHandlers(this.io, this.matches, this.reports);
+  }
+
+  private async handleModeration(request: Request, url: URL): Promise<Response> {
+    const method = request.method.toUpperCase();
+
+    if (url.pathname === MODERATION_PATH) {
+      if (method !== 'GET') {
+        return moderationJson({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
+      }
+      const result = await this.reports.listReports({
+        status: url.searchParams.get('status') ?? undefined,
+        limit: url.searchParams.get('limit') ?? undefined,
+      });
+      if (!result.ok) {
+        return moderationJson({ error: result.error, code: result.code }, 400);
+      }
+      return moderationJson({ reports: result.data ?? [] });
+    }
+
+    const rest = url.pathname.slice(MODERATION_PATH.length + 1);
+    if (!rest || rest.includes('/')) return moderationJson({ error: 'Not found.' }, 404);
+    let id: string;
+    try {
+      id = decodeURIComponent(rest);
+    } catch {
+      return moderationJson({ error: 'Not found.' }, 404);
+    }
+
+    if (method === 'GET') {
+      const report = await this.reports.getReport(id);
+      if (!report) return moderationJson({ error: 'Report not found.' }, 404);
+      return moderationJson({ report });
+    }
+
+    if (method === 'POST' || method === 'PATCH') {
+      const raw = await request.text();
+      if (raw.length > 4096) {
+        return moderationJson({ error: 'Request body too large.' }, 413);
+      }
+      let body: unknown = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        return moderationJson({ error: 'Invalid JSON body.' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return moderationJson({ error: 'Invalid request body.' }, 400);
+      }
+      const payload = body as { status?: unknown; note?: unknown; moderatorNote?: unknown };
+      const result = await this.reports.updateReport(id, {
+        status: payload.status,
+        moderatorNote:
+          payload.moderatorNote !== undefined ? payload.moderatorNote : payload.note,
+      });
+      if (!result.ok) {
+        return moderationJson(
+          { error: result.error, code: result.code },
+          result.code === 'NOT_FOUND' ? 404 : 400,
+        );
+      }
+      return moderationJson({ report: result.data });
+    }
+
+    if (method === 'DELETE') {
+      const deleted = await this.reports.deleteReport(id);
+      if (!deleted) return moderationJson({ error: 'Report not found.' }, 404);
+      return moderationJson({ deleted: true, id });
+    }
+
+    return moderationJson({ error: 'Method not allowed.' }, 405, {
+      Allow: 'GET, POST, DELETE',
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === MODERATION_PATH || url.pathname.startsWith(`${MODERATION_PATH}/`)) {
+      try {
+        return await this.handleModeration(request, url);
+      } catch {
+        return moderationJson({ error: 'Moderation storage is unavailable.' }, 500);
+      }
+    }
 
     if (url.pathname === '/health') {
       return Response.json({
@@ -129,6 +255,32 @@ export default {
     // Chrome DevTools probes this path on its own; an empty 204 keeps logs clean.
     if (url.pathname === '/.well-known/appspecific/com.chrome.devtools.json') {
       return new Response(null, { status: 204 });
+    }
+
+    if (
+      url.pathname === MODERATION_PATH ||
+      url.pathname.startsWith(`${MODERATION_PATH}/`)
+    ) {
+      const auth = await verifyAdminAuthorization(
+        request.headers.get('Authorization'),
+        env.REPORT_ADMIN_TOKEN,
+      );
+      if (auth === 'unconfigured') {
+        return moderationJson(
+          { error: 'Moderation endpoint is not configured on this server.' },
+          503,
+        );
+      }
+      if (auth !== 'ok') {
+        return moderationJson({ error: 'Unauthorized.' }, 401, {
+          'WWW-Authenticate': 'Bearer',
+        });
+      }
+      const res = await env.GAME_HUB.getByName('global').fetch(request);
+      const out = new Response(res.body, res);
+      out.headers.set('Cache-Control', 'no-store');
+      out.headers.set('X-Content-Type-Options', 'nosniff');
+      return out;
     }
 
     if (url.pathname === '/ws' || url.pathname === '/health') {

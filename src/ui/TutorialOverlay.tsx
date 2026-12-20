@@ -6,6 +6,8 @@ export type TutorialContext = 'lobby' | 'game';
 interface TutorialOverlayProps {
   device: 'desktop' | 'touch';
   context: TutorialContext;
+  /** Pause while another panel is open; the current step is kept for when it closes. */
+  paused?: boolean;
   onClose: () => void;
 }
 
@@ -25,55 +27,58 @@ function Kbd({ children }: { children: ReactNode }) {
   );
 }
 
-function buildSteps(device: 'desktop' | 'touch', context: TutorialContext): TutorialStep[] {
+/** First-run tour: four short lobby steps or three short in-run steps. */
+export function buildSteps(device: 'desktop' | 'touch', context: TutorialContext): TutorialStep[] {
   const touch = device === 'touch';
   const isLobby = context === 'lobby';
 
   const movementBody = touch ? (
     <>
       Use the <span className="font-semibold text-[#f2ece1]">joystick</span> to walk and pull it
-      up (or use its Run control) to sprint. Tap the{' '}
+      up (or use its Run control) to sprint. Drag the view to look around, and tap the{' '}
       <span className="font-semibold text-[#f2ece1]">Jump button</span> to hop. Jumping is a local,
       cosmetic hop - it never changes collision, timers, gates or exits.
     </>
   ) : (
     <>
       <span className="font-semibold text-[#f2ece1]">WASD / Arrow keys</span> move,{' '}
-      <Kbd>R</Kbd> or <Kbd>Shift</Kbd> runs, and <Kbd>Space</Kbd> jumps. Jumping is a local,
-      cosmetic hop - it never changes collision, timers, gates or exits.
+      <Kbd>R</Kbd> or <Kbd>Shift</Kbd> runs, and <Kbd>Space</Kbd> jumps. Drag the viewport to look
+      around; click or double-click it to toggle mouse look (or press <Kbd>P</Kbd>). Press{' '}
+      <Kbd>F</Kbd> to toggle fullscreen. Jumping is cosmetic and never changes collision, timers,
+      gates or exits.
     </>
   );
 
-  const lookBody = touch ? (
+  const lanternBody = touch ? (
     <>
-      Drag anywhere on the game view to look around in 360 degrees. In a run, use the on-screen
-      joystick and look area while the starting gate counts down.
+      Every run begins with the lantern <span className="font-semibold text-[#f4c55b]">OFF</span>.
+      Tap the HUD light button (or use gamepad B / D-pad Up) to toggle it. When ON it uses the beam
+      chosen in Settings - <span className="font-semibold text-[#f2ece1]">Wide Flood (16m)</span> or{' '}
+      <span className="font-semibold text-[#f2ece1]">Focused Spot (30m)</span>.
     </>
   ) : (
     <>
-      Drag the viewport to look around. In a run,{' '}
-      <span className="font-semibold text-[#f2ece1]">click or double-click the viewport</span> to
-      toggle mouse look, or press <Kbd>P</Kbd>. Press <Kbd>F</Kbd> to toggle{' '}
-      <span className="font-semibold text-[#f2ece1]">Fullscreen ON/OFF</span>; <Kbd>Esc</Kbd> exits
-      fullscreen. Arrow keys can also turn and look.
+      Every run begins with the lantern <span className="font-semibold text-[#f4c55b]">OFF</span>.
+      Press <Kbd>G</Kbd> (or gamepad B / D-pad Up) or tap the HUD light button to toggle it. When
+      ON it uses the beam chosen in Settings -{' '}
+      <span className="font-semibold text-[#f2ece1]">Wide Flood (16m)</span> or{' '}
+      <span className="font-semibold text-[#f2ece1]">Focused Spot (30m)</span>.
     </>
   );
 
-  const lanternStep: TutorialStep = {
-    id: 'lantern',
-    title: 'Lantern: always starts OFF',
-    target: isLobby ? undefined : 'lantern',
-    body: (
-      <>
-        Every run begins with the lantern{' '}
-        <span className="font-semibold text-[#f4c55b]">OFF</span>. Press <Kbd>G</Kbd>
-        {touch ? ' / gamepad B / D-pad Up' : ' (or gamepad B / D-pad Up)'} or tap the HUD light
-        button to toggle it ON and OFF. When ON, it uses the beam chosen in Settings -{' '}
-        <span className="font-semibold text-[#f2ece1]">Wide Flood (16m)</span> or{' '}
-        <span className="font-semibold text-[#f2ece1]">Focused Spot (30m)</span>.
-      </>
-    ),
-  };
+  const toolsBody = touch ? (
+    <>
+      On-screen buttons drop a marker flare, send a spatial ping, use emotes, and open chat or quick
+      callouts in a squad. Tap the prompt that appears near levers and switches to use them. The
+      book icon opens the Survival Handbook.
+    </>
+  ) : (
+    <>
+      <Kbd>Q</Kbd> drops a chalk/flare marker, <Kbd>V</Kbd> sends a 3D spatial ping, <Kbd>E</Kbd>{' '}
+      uses levers and switches, <Kbd>C</Kbd> opens the callout wheel and <Kbd>T</Kbd> opens squad
+      chat. The book icon opens the Survival Handbook at any time.
+    </>
+  );
 
   const settingsStep: TutorialStep = {
     id: 'settings-tutorial',
@@ -83,9 +88,9 @@ function buildSteps(device: 'desktop' | 'touch', context: TutorialContext): Tuto
       <>
         Open Settings to change lantern beam, look sensitivity, audio, HUD layout and more. The{' '}
         <span className="font-semibold text-[#f2ece1]">Tutorial &amp; Coach Hints</span> switch is
-        ON by default; turning it OFF hides every tutorial step and coach hint. Turn it back on or
-        press <span className="font-semibold text-[#f2ece1]">Replay tutorial</span> to see this tour
-        again. You can press <span className="font-semibold text-[#f2ece1]">Skip</span> at any time.
+        ON by default; turn it OFF to hide every tutorial step and coach hint. Use{' '}
+        <span className="font-semibold text-[#f2ece1]">Replay tutorial</span> to see this tour
+        again, or <span className="font-semibold text-[#f2ece1]">Skip</span> at any time.
       </>
     ),
   };
@@ -94,69 +99,40 @@ function buildSteps(device: 'desktop' | 'touch', context: TutorialContext): Tuto
     return [
       {
         id: 'welcome',
-        title: 'Welcome, explorer',
+        title: 'Pick a world and mode',
         target: 'map',
         body: (
           <>
-            This is your <span className="font-semibold text-[#f2ece1]">world selector</span>. Tap
-            it to open the map collection: Campaign story maps, Daily and Weekly challenge tabs
-            (isolated to those maps), normal/difficulty maps, and Endless maps. New maps are added
-            at the bottom of the collection.
-          </>
-        ),
-      },
-      {
-        id: 'maze-rules',
-        title: 'Pick a mode and rules',
-        target: 'maze-rules',
-        body: (
-          <>
-            Use <span className="font-semibold text-[#f2ece1]">Solo / Squad Prep</span> to choose
-            Campaign or a Squad Room and toggle rules like{' '}
+            {touch ? 'Tap' : 'Select'} the{' '}
+            <span className="font-semibold text-[#f2ece1]">world selector</span> to open the map
+            collection. Use <span className="font-semibold text-[#f2ece1]">Solo / Squad Prep</span>{' '}
+            for Campaign or a Squad Room and rules like{' '}
             <span className="font-semibold text-[#f2ece1]">Relic Hunt</span>,{' '}
             <span className="font-semibold text-[#f2ece1]">Maze Royale</span> and{' '}
-            <span className="font-semibold text-[#f2ece1]">Ghost</span>. When Relic Hunt or Ghost
-            is OFF, no relics or ghost runners appear anywhere in that match. Co-op shares one
-            squad clock; Royale keeps each racer's own time.
+            <span className="font-semibold text-[#f2ece1]">Ghost</span>. Co-op shares one squad
+            clock; Royale keeps each racer's own time.
           </>
         ),
       },
       {
-        id: 'plaza',
-        title: 'Free-roam starting plaza',
+        id: 'movement-lantern',
+        title: 'Move, look and lantern',
+        target: touch ? 'joystick' : undefined,
         body: (
           <>
-            You now spawn in a wide paved plaza surrounded by low walls. The starting gate counts
-            down from 10 seconds - you can already move around the plaza while the gate stays
-            closed. The run clock starts only when you actually enter the maze. {movementBody}
+            <p>{movementBody}</p>
+            <p className="mt-2">{lanternBody}</p>
+            <p className="mt-2">
+              You spawn in the starting plaza while the gate counts down from 10 seconds. You can
+              move around the plaza already; the run clock starts when you enter the maze.
+            </p>
           </>
         ),
-      },
-      lanternStep,
-      {
-        id: 'look',
-        title: 'Looking around & fullscreen',
-        body: lookBody,
       },
       {
         id: 'tools',
         title: 'Tools and team features',
-        body: touch ? (
-          <>
-            On-screen buttons let you jump, toggle the lantern, drop a marker flare, send a spatial
-            ping, use emotes, and chat or use quick callouts in a squad. The handbook button (book
-            icon) explains every feature. During a run <Kbd>Q</Kbd> drops a flare, <Kbd>V</Kbd>{' '}
-            pings, <Kbd>E</Kbd> uses levers and switches, <Kbd>C</Kbd> opens callouts, and{' '}
-            <Kbd>T</Kbd> opens squad chat.
-          </>
-        ) : (
-          <>
-            <Kbd>Q</Kbd> drops a chalk/flare marker, <Kbd>V</Kbd> sends a 3D spatial ping,{' '}
-            <Kbd>E</Kbd> uses levers and switches, <Kbd>C</Kbd> opens the callout wheel and{' '}
-            <Kbd>T</Kbd> opens squad chat. Use the book icon for the Survival Handbook, and the
-            map/gear icons for settings and your profile.
-          </>
-        ),
+        body: toolsBody,
       },
       settingsStep,
     ];
@@ -168,40 +144,26 @@ function buildSteps(device: 'desktop' | 'touch', context: TutorialContext): Tuto
       title: 'Inside the run',
       body: (
         <>
-          The gate is open - step into the maze to start the timer. You can hop and explore the
-          plaza during the countdown; once you enter, find the exit (and any relics when Relic Hunt
-          is ON). Jumping stays cosmetic and never bypasses walls, gates, timers or the exit.
+          <p>
+            The gate is open - step into the maze to start the timer. Find the exit (and any relics
+            when Relic Hunt is ON). You can hop and explore the plaza during the countdown; jumping
+            never bypasses walls, gates, timers or the exit.
+          </p>
+          <p className="mt-2">{movementBody}</p>
+          <p className="mt-2">{lanternBody}</p>
         </>
       ),
-    },
-    lanternStep,
-    {
-      id: 'movement',
-      title: 'Move, run and jump',
-      target: touch ? 'joystick' : undefined,
-      body: movementBody,
-    },
-    {
-      id: 'look',
-      title: 'Look, mouse look & fullscreen',
-      body: lookBody,
     },
     {
       id: 'tools',
-      title: 'Flares, pings, switches & chat',
-      body: (
-        <>
-          <Kbd>Q</Kbd> drops a chalk/flare marker, <Kbd>V</Kbd> sends a spatial ping, <Kbd>E</Kbd>{' '}
-          pulls levers and activates switches, <Kbd>C</Kbd> opens the callout wheel and <Kbd>T</Kbd>{' '}
-          opens squad chat. The book icon opens the Survival Handbook at any time.
-        </>
-      ),
+      title: 'Flares, pings and switches',
+      body: toolsBody,
     },
     settingsStep,
   ];
 }
 
-export function TutorialOverlay({ device, context, onClose }: TutorialOverlayProps) {
+export function TutorialOverlay({ device, context, paused = false, onClose }: TutorialOverlayProps) {
   const steps = useMemo(() => buildSteps(device, context), [device, context]);
   const [index, setIndex] = useState(0);
   const [targetRect, setTargetRect] = useState<{
@@ -242,6 +204,7 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
   // Spotlight the current step's target only when it exists, is visible, and
   // sits inside the viewport. Missing targets fall back to a centred card.
   useEffect(() => {
+    if (paused) return;
     let raf = 0;
     const measure = () => {
       if (!step.target) {
@@ -290,10 +253,11 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [step.target, safeIndex, context, viewport.width, viewport.height]);
+  }, [step.target, safeIndex, context, viewport.width, viewport.height, paused]);
 
   // Keep the measured card height in sync with content and viewport changes.
   useEffect(() => {
+    if (paused) return;
     const el = cardRef.current;
     if (!el) return;
     const update = () => setCardHeight(el.offsetHeight || el.scrollHeight || 240);
@@ -305,7 +269,11 @@ export function TutorialOverlay({ device, context, onClose }: TutorialOverlayPro
       observer?.disconnect();
       window.removeEventListener('resize', update);
     };
-  }, [safeIndex, viewport.width, viewport.height]);
+  }, [safeIndex, viewport.width, viewport.height, paused]);
+
+  // Hidden while another panel is open. State (including the current step) is
+  // preserved so closing the panel resumes the tour where it left off.
+  if (paused) return null;
 
   const margin = 12;
   const cardWidth = Math.min(380, Math.max(220, viewport.width - margin * 2));

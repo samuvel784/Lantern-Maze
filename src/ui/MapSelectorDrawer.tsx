@@ -8,17 +8,19 @@ import {
   Layers,
   Lock,
   Play,
+  Star,
 
   X,
 } from 'lucide-react';
 import type { MazeDefinition, MazeDifficulty, WeatherType } from '../../shared/types.ts';
+import { maxStarsForMazeDefinition, type StarMap } from '../storage/StarStorage.ts';
 import {
   getCampaignStats,
   isCampaignMapUnlocked,
   type CampaignProgress,
 } from '../storage/CampaignStorage.ts';
 import { formatElapsedTime } from '../utils/format.ts';
-import { mazeOrderLabel } from '../utils/mazeLabel.ts';
+import { isHeritageMaze, mazeOrderLabel } from '../utils/mazeLabel.ts';
 import {
   MAP_COLLECTION_TABS,
   getMapCollection,
@@ -29,6 +31,8 @@ interface MapSelectorDrawerProps {
   mazes: readonly MazeDefinition[];
   selectedMaze: MazeDefinition;
   campaign: CampaignProgress;
+  /** Best star ratings keyed by maze id. */
+  stars?: StarMap;
   /** Locally completed Daily / Weekly / Endless procedural maze ids. */
   completedProceduralIds?: readonly string[];
   /** Squad rooms: every map is free to pick, whatever the story progress. */
@@ -92,6 +96,7 @@ export function MapSelectorDrawer({
   mazes,
   selectedMaze,
   campaign,
+  stars = {},
   completedProceduralIds = [],
   canEdit,
   allUnlocked = false,
@@ -150,7 +155,7 @@ export function MapSelectorDrawer({
           </div>
         </div>
 
-        {/* Progress bar + collection tabs (difficulty, Daily, Weekly) */}
+        {/* Progress bar + collection tabs (difficulty, Heritage, Daily, Weekly) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0e1016] px-3.5 py-2 sm:px-5">
           <div className="flex min-w-[150px] flex-1 items-center gap-2">
             <span className="text-[10px] sm:text-xs font-semibold text-[#f4c55b] whitespace-nowrap">
@@ -195,13 +200,20 @@ export function MapSelectorDrawer({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {filteredMazes.map((maze) => {
-              const unlocked = allUnlocked || maze.isProcedural || isCampaignMapUnlocked(campaign, maze.id);
+              const unlocked =
+                allUnlocked ||
+                maze.isProcedural ||
+                isHeritageMaze(maze) ||
+                isCampaignMapUnlocked(campaign, maze.id);
+              const bestTime = campaign.bestTimesMs[maze.id];
+              const starCount = stars[maze.id] ?? 0;
               const completed =
                 campaign.completedMapIds.includes(maze.id) ||
-                (maze.isProcedural && completedProceduralIds.includes(maze.id));
+                (maze.isProcedural && completedProceduralIds.includes(maze.id)) ||
+                (isHeritageMaze(maze) && starCount > 0);
               const isDaily = Boolean(maze.isDaily) || /^daily_/.test(maze.id);
               const isWeekly = /^weekly_/.test(maze.id);
-              const bestTime = campaign.bestTimesMs[maze.id];
+              const maxStars = maxStarsForMazeDefinition(maze);
               const active = selectedMaze.id === maze.id;
               const disabled = !canEdit || !unlocked;
 
@@ -248,6 +260,25 @@ export function MapSelectorDrawer({
                         </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {maze.parTimesMs && (
+                          <span
+                            className="mr-1 inline-flex items-center gap-0.5"
+                            aria-label={`${starCount} of ${maxStars} stars earned`}
+                            title={`${starCount} of ${maxStars} stars earned`}
+                          >
+                            {Array.from({ length: maxStars }, (_, i) => i + 1).map((n) => (
+                              <Star
+                                key={n}
+                                className={`h-3 w-3 ${
+                                  n <= starCount
+                                    ? 'fill-[#f4c55b] text-[#f4c55b]'
+                                    : 'text-[#4b5563]'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            ))}
+                          </span>
+                        )}
                         {completed && (
                           <CheckCircle2
                             className="h-4 w-4 text-[#4ad295]"

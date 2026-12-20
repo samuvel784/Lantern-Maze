@@ -162,6 +162,8 @@ export class WebRTCManager {
   >();
   private readonly localVoiceMutedPeers = new Set<string>();
   private readonly localAllAudioMutedPeers = new Set<string>();
+  /** Peers hidden by the persistent local block list: no connection, no audio. */
+  private readonly blockedPeerIds = new Set<string>();
   private knownPeerIds: string[] = [];
   private localStream: MediaStream | null = null;
   private selfId = '';
@@ -555,6 +557,35 @@ export class WebRTCManager {
     return this.isPeerVoiceSilenced(peerId);
   }
 
+  /**
+   * Updates which peers are blocked on this device. A newly blocked peer's
+   * connection is closed immediately and any later signalling is ignored.
+   */
+  setBlockedPeers(peerIds: string[]): void {
+    const next = new Set(peerIds.filter(Boolean));
+    let changed = next.size !== this.blockedPeerIds.size;
+    if (!changed) {
+      for (const id of next) {
+        if (!this.blockedPeerIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    for (const peerId of Array.from(this.peers.keys())) {
+      if (next.has(peerId)) this.closePeer(peerId);
+    }
+    this.blockedPeerIds.clear();
+    for (const id of next) this.blockedPeerIds.add(id);
+    if (this.peers.size === 0) this.stopStatsPolling();
+    this.emitStatus();
+  }
+
+  isPeerBlocked(peerId: string): boolean {
+    return this.blockedPeerIds.has(peerId);
+  }
+
   syncPeers(selfId: string, peerIds: string[], matchId?: string): void {
     if (!selfId) return;
 
@@ -568,7 +599,7 @@ export class WebRTCManager {
     this.selfId = selfId;
 
     const uniqueTargets = Array.from(new Set(peerIds))
-      .filter((id) => Boolean(id) && id !== selfId)
+      .filter((id) => Boolean(id) && id !== selfId && !this.blockedPeerIds.has(id))
       .slice(0, MAX_REMOTE_PEERS);
     this.knownPeerIds = uniqueTargets;
     const targetSet = new Set(uniqueTargets);
@@ -597,7 +628,7 @@ export class WebRTCManager {
   }
 
   async reconnectPeer(peerId: string): Promise<void> {
-    if (!this.selfId || !peerId || peerId === this.selfId) return;
+    if (!this.selfId || !peerId || peerId === this.selfId || this.blockedPeerIds.has(peerId)) return;
     const prevMeta = this.remoteVoiceMeta.get(peerId);
     this.closePeer(peerId);
     if (prevMeta) {
@@ -649,7 +680,7 @@ export class WebRTCManager {
     }
 
     for (const peerId of peerTargets) {
-      if (peerId && peerId !== this.selfId) {
+      if (peerId && peerId !== this.selfId && !this.blockedPeerIds.has(peerId)) {
         this.createPeer(peerId, this.selfId < peerId);
       }
     }
@@ -892,7 +923,7 @@ export class WebRTCManager {
   }
 
   async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit): Promise<void> {
-    if (!this.selfId || fromId === this.selfId) return;
+    if (!this.selfId || fromId === this.selfId || this.blockedPeerIds.has(fromId)) return;
 
     let entry = this.peers.get(fromId);
     if (!entry) {
@@ -947,6 +978,7 @@ export class WebRTCManager {
   }
 
   async handleAnswer(fromId: string, sdp: RTCSessionDescriptionInit): Promise<void> {
+    if (this.blockedPeerIds.has(fromId)) return;
     const entry = this.peers.get(fromId);
     if (!entry || entry.pc.signalingState === 'closed') return;
 
@@ -964,6 +996,7 @@ export class WebRTCManager {
   }
 
   async handleIceCandidate(fromId: string, candidate: RTCIceCandidateInit): Promise<void> {
+    if (this.blockedPeerIds.has(fromId)) return;
     const entry = this.peers.get(fromId);
     if (!entry || entry.pc.signalingState === 'closed') return;
 

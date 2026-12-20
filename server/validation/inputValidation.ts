@@ -2,6 +2,7 @@ export {
   sanitizeChatMessage,
   sanitizeDisplayName,
   sanitizePingLabel,
+  sanitizeProfileId,
   sanitizeRoomCode,
 } from '../../shared/validation.ts';
 

@@ -24,11 +24,37 @@ needed. To use a different Cloudflare Web Analytics site, replace the `token` va
 analytics host.
 
 ## 4. Android app identity  ->  `public/.well-known/assetlinks.json`
-Replace both placeholders:
-- `REPLACE_WITH_YOUR_ANDROID_PACKAGE_NAME`: the package name you choose in PWABuilder, e.g. `com.yourname.mazethree`
-- `REPLACE_WITH_SHA256_FINGERPRINT_FROM_PWABUILDER_OR_PLAY_CONSOLE`: the SHA-256 fingerprint PWABuilder shows for your signing key
-  (if Google Play manages signing, copy the app-signing SHA-256 from Play Console > Setup > App signing)
-Then run `npm run deploy` and confirm `https://<your-address>/.well-known/assetlinks.json` opens in a browser.
+`assetlinks.json` is Digital Asset Links for verified **Android App Links** (used by a Trusted Web
+Activity / PWABuilder / Bubblewrap wrapper or the Capacitor app so installed apps can open links in
+your Worker without a browser bar). It is **not** required for an ordinary Google Play listing or
+for the app to run.
+
+Current values:
+- package name: `com.vurka.lanternmaze` (permanent Capacitor application ID)
+- SHA-256: the release upload-key certificate fingerprint (`9A:40:C4:...:84:12`)
+
+If Google Play manages signing, add the Play Console > Setup > App signing > app signing key
+certificate SHA-256 after the first upload (keep the upload key fingerprint too if you install
+locally built upload APKs/AABs). Then run `npm run deploy` and confirm
+`https://play.lantern-maze.workers.dev/.well-known/assetlinks.json` shows the values.
+
+The Android Capacitor project, branded launcher icon/splash screens and signed local APK/AAB
+(target API 37) are in the repository; physical-device testing and Play upload remain owner steps.
+
+## 4a. Moderation queue secret (Phase 2 reports)
+Player reports are stored in the `GameHub` Durable Object's SQLite-backed storage for up to 30 days
+(cap 200 reports, oldest dropped first). Moderators read/update them through the Worker:
+- `GET /moderation/reports?status=open|reviewed|actioned|dismissed&limit=...`
+- `GET /moderation/reports/<reportId>`
+- `POST` or `PATCH /moderation/reports/<reportId>` with JSON `{ "status": "...", "moderatorNote": "..." }`
+- `DELETE /moderation/reports/<reportId>`
+
+Create a long random secret and set it as a Worker secret (never commit it or put it in `wrangler.toml`):
+`npx wrangler secret put REPORT_ADMIN_TOKEN`
+Send it as `Authorization: Bearer <token>` on every moderation request. Without the secret configured
+the routes return `503`; a wrong/missing bearer token returns `401`. Responses are `Cache-Control:
+no-store`. Rotate the token by running `wrangler secret put` again. The free plan still applies: keep
+the Durable Object class on `new_sqlite_classes` and keep retention/caps in code.
 
 ## 4b. Play Store privacy policy URL
 After deploying, use `https://<your-address>/privacy` in the Play Console privacy policy field (Terms: `/terms`). The Data Safety, content-rating and PWABuilder answers are written out in `PLAY_STORE_NOTES.md`.
@@ -36,6 +62,13 @@ After deploying, use `https://<your-address>/privacy` in the Play Console privac
 ## 5. (Only if you add a custom domain later)
 A custom domain pointed at this same Worker is automatically allowed. Only if another website must connect to your server,
 add its address to `EXTRA_ALLOWED_ORIGINS` in `wrangler.toml` (comma-separated), then deploy again.
+
+## 6. Licence choice (pending owner decision)
+No `LICENSE` file is added yet. The project owner still needs to choose a licence (for example
+proprietary/all-rights-reserved or an open-source licence such as MIT or Apache-2.0) before a public
+source release or Play submission. The choice also affects the "Ownership & Credits" wording in
+`src/legal/legalContent.ts`; if you change the legal text, bump `TERMS_VERSION` so players are
+asked to accept again. Do not invent a licence or copy a copyright holder's terms.
 
 ## Quick checks after going live
 1. `/health` on your address shows `"status":"ok"`.

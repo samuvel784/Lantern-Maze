@@ -1,4 +1,5 @@
 import { readDeviceProfile } from '../utils/deviceProfile.ts';
+import { sanitizeLanguage, type Language } from '../i18n/index.ts';
 import type { StorageLike } from './ProfileStorage.ts';
 import type {
   GraphicsQuality,
@@ -15,7 +16,15 @@ export type ResolutionScale = 0.65 | 0.8 | 1.0 | 1.25;
 export type TargetFps = 30 | 60 | 0; // 0 = Native
 export type ShadowDistanceMode = 'off' | 'near' | 'wide';
 export type AgeGroupSetting = 'under_13' | '13_17' | '18_plus';
-export type LanternColorId = 'warm' | 'ember' | 'natural' | 'cool' | 'frost';
+export type LanternColorId =
+  | 'warm'
+  | 'ember'
+  | 'natural'
+  | 'cool'
+  | 'frost'
+  | 'moss'
+  | 'royal'
+  | 'starlight';
 
 export interface LanternColorPreset {
   id: LanternColorId;
@@ -25,6 +34,8 @@ export interface LanternColorPreset {
   hex: string;
   spotHex: string;
   ambientHex: string;
+  /** Earned tint: requires this badge from UnlockStorage to be unlocked. */
+  unlockBadgeId?: string;
 }
 
 export const LANTERN_COLOR_PRESETS: readonly LanternColorPreset[] = [
@@ -73,6 +84,36 @@ export const LANTERN_COLOR_PRESETS: readonly LanternColorPreset[] = [
     spotHex: '#bdf5ea',
     ambientHex: '#7ad1c0',
   },
+  {
+    id: 'moss',
+    label: 'Mossfire',
+    tone: 'Natural',
+    kelvin: 4500,
+    hex: '#b9e06a',
+    spotHex: '#e2f5b4',
+    ambientHex: '#9cc45c',
+    unlockBadgeId: 'pathfinder',
+  },
+  {
+    id: 'royal',
+    label: 'Amethyst',
+    tone: 'Cool',
+    kelvin: 7500,
+    hex: '#b07cff',
+    spotHex: '#d9c2ff',
+    ambientHex: '#9a72e0',
+    unlockBadgeId: 'gold-collector',
+  },
+  {
+    id: 'starlight',
+    label: 'Starlight',
+    tone: 'Cool',
+    kelvin: 9000,
+    hex: '#d6e4ff',
+    spotHex: '#f0f6ff',
+    ambientHex: '#bcd0f5',
+    unlockBadgeId: 'labyrinth-master',
+  },
 ];
 
 export function sanitizeLanternColor(value: unknown): LanternColorId {
@@ -81,7 +122,10 @@ export function sanitizeLanternColor(value: unknown): LanternColorId {
     value === 'ember' ||
     value === 'natural' ||
     value === 'cool' ||
-    value === 'frost'
+    value === 'frost' ||
+    value === 'moss' ||
+    value === 'royal' ||
+    value === 'starlight'
   ) {
     return value;
   }
@@ -345,6 +389,12 @@ export interface PlayerSettings {
   /** Guided spotlight tour and first-time coach hints shown for new players. */
   tutorialEnabled: boolean;
   proximityVoice: boolean;
+  /** Haptic feedback for touch devices (Vibration API). */
+  vibration: boolean;
+  /** Keep the screen awake while actively exploring (Screen Wake Lock API). */
+  keepScreenAwake: boolean;
+  /** UI language. English is the default and always available as fallback. */
+  language: Language;
   hudLayout: CustomHudLayout;
   quickChatMacros: QuickChatMacro[];
 }
@@ -399,6 +449,9 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   reducedMotion: false,
   tutorialEnabled: true,
   proximityVoice: true,
+  vibration: true,
+  keepScreenAwake: true,
+  language: 'en',
   hudLayout: cloneDefaultHudLayout(),
   quickChatMacros: cloneDefaultQuickChatMacros(),
 };
@@ -706,6 +759,15 @@ export function loadSettings(
         typeof parsed.proximityVoice === 'boolean'
           ? parsed.proximityVoice
           : DEFAULT_SETTINGS.proximityVoice,
+      vibration:
+        typeof parsed.vibration === 'boolean'
+          ? parsed.vibration
+          : DEFAULT_SETTINGS.vibration,
+      keepScreenAwake:
+        typeof parsed.keepScreenAwake === 'boolean'
+          ? parsed.keepScreenAwake
+          : DEFAULT_SETTINGS.keepScreenAwake,
+      language: sanitizeLanguage(parsed.language),
       hudLayout: sanitizeHudLayout(parsed.hudLayout),
       quickChatMacros: sanitizeQuickChatMacros(parsed.quickChatMacros),
     };

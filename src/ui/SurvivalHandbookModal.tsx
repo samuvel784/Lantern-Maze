@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -13,51 +15,34 @@ import {
   ChevronRight,
   ChevronUp,
   Compass,
-  Eye,
-  Flame,
   Flashlight,
-  Footprints,
-  Ghost,
   KeyRound,
   Keyboard,
-  Layers,
+  Landmark,
   LayoutGrid,
-  MapPin,
-  Mic,
-  MicOff,
-  Palette,
-  Radio,
-  RotateCcw,
-  Search,
   Sliders,
   Sparkles,
   Trophy,
   Volume2,
-  VolumeX,
-  Wind,
   X,
-  Zap,
 } from 'lucide-react';
 import type { LanternMode, MazeRuleConfig } from '../../shared/types.ts';
 import {
   DEFAULT_QUICK_CHAT_MACROS,
-  FOOTSTEP_SOUND_OPTIONS,
-  LANTERN_COLOR_PRESETS,
   formatMacroKeyLabel,
-  getFootstepSoundOption,
-  getLanternColorPreset,
   type FootstepSoundStyle,
   type LanternColorId,
   type QuickChatMacro,
+  type TouchControlsMode,
 } from '../storage/SettingsStorage.ts';
 import {
   QUICK_REF_CONTROL_GROUPS,
   matchesQuickRefQuery,
   popPageHistory,
   pushPageHistory,
-  splitTextBySearchTokens,
-  type QuickRefControlItem,
 } from './handbookQuickRef.ts';
+import { t } from '../i18n/index.ts';
+import type { UnlockBadge } from '../storage/UnlockStorage.ts';
 
 interface SurvivalHandbookModalProps {
   lanternMode: LanternMode;
@@ -69,6 +54,8 @@ interface SurvivalHandbookModalProps {
   micActive: boolean;
   speakerEnabled: boolean;
   quickChatMacros?: readonly QuickChatMacro[];
+  touchControlsMode?: TouchControlsMode;
+  unlockBadges?: readonly UnlockBadge[];
   onToggleLanternMode?: () => void;
   onSelectLanternColor?: (color: LanternColorId) => void;
   onChangeAmbientVolume?: (volume: number) => void;
@@ -83,7 +70,7 @@ interface SurvivalHandbookModalProps {
   onClose: () => void;
 }
 
-const TOTAL_PAGES = 7;
+const TOTAL_PAGES = 8;
 
 const CHAPTER_TABS = [
   { page: 0, label: 'Field Bag', short: 'Bag', icon: Flashlight },
@@ -93,6 +80,7 @@ const CHAPTER_TABS = [
   { page: 4, label: 'Secrets', short: 'Lore', icon: Compass },
   { page: 5, label: 'Feature Toggles', short: 'Settings', icon: Sliders },
   { page: 6, label: 'Quick-Ref', short: 'Quick-Ref', icon: Keyboard },
+  { page: 7, label: 'Tamil Heritage', short: 'Tamil', icon: Landmark },
 ];
 
 interface HandbookBookmark {
@@ -134,6 +122,35 @@ const HANDBOOK_BOOKMARKS: readonly HandbookBookmark[] = [
   },
 ];
 
+const loadHandbookPage0 = () => import('./handbook/HandbookPage0.tsx');
+const loadHandbookPage1 = () => import('./handbook/HandbookPage1.tsx');
+const loadHandbookPage2 = () => import('./handbook/HandbookPage2.tsx');
+const loadHandbookPage3 = () => import('./handbook/HandbookPage3.tsx');
+const loadHandbookPage4 = () => import('./handbook/HandbookPage4.tsx');
+const loadHandbookPage5 = () => import('./handbook/HandbookPage5.tsx');
+const loadHandbookPage6 = () => import('./handbook/HandbookPage6.tsx');
+const loadHandbookPage7 = () => import('./handbook/HandbookPage7.tsx');
+
+const HandbookPage0 = lazy(loadHandbookPage0);
+const HandbookPage1 = lazy(loadHandbookPage1);
+const HandbookPage2 = lazy(loadHandbookPage2);
+const HandbookPage3 = lazy(loadHandbookPage3);
+const HandbookPage4 = lazy(loadHandbookPage4);
+const HandbookPage5 = lazy(loadHandbookPage5);
+const HandbookPage6 = lazy(loadHandbookPage6);
+const HandbookPage7 = lazy(loadHandbookPage7);
+
+const HANDBOOK_PAGE_LOADERS = [
+  loadHandbookPage0,
+  loadHandbookPage1,
+  loadHandbookPage2,
+  loadHandbookPage3,
+  loadHandbookPage4,
+  loadHandbookPage5,
+  loadHandbookPage6,
+  loadHandbookPage7,
+] as const;
+
 export function SurvivalHandbookModal({
   lanternMode,
   lanternColor = 'warm',
@@ -144,6 +161,8 @@ export function SurvivalHandbookModal({
   micActive,
   speakerEnabled,
   quickChatMacros = DEFAULT_QUICK_CHAT_MACROS,
+  touchControlsMode = 'mobile',
+  unlockBadges,
   onToggleLanternMode,
   onSelectLanternColor,
   onChangeAmbientVolume,
@@ -157,8 +176,12 @@ export function SurvivalHandbookModal({
   onPlayPageTurn,
   onClose,
 }: SurvivalHandbookModalProps) {
-  const activeColorPreset = getLanternColorPreset(lanternColor);
-  const activeFootstepOption = getFootstepSoundOption(footstepSound);
+  const touchMode = touchControlsMode === 'mobile';
+  const chapterTabs = CHAPTER_TABS.map((tab) =>
+    tab.page === 7
+      ? { ...tab, label: t('handbook.tamilTab'), short: t('handbook.tamilShort') }
+      : tab,
+  );
   const resolvedMacros = quickChatMacros.length > 0 ? quickChatMacros : DEFAULT_QUICK_CHAT_MACROS;
   const [currentPage, setCurrentPage] = useState(0);
   const [showThumbnails, setShowThumbnails] = useState(true);
@@ -189,6 +212,16 @@ export function SurvivalHandbookModal({
         window.clearTimeout(turnTimerRef.current);
       }
     };
+  }, []);
+
+  // Warm the remaining chapter chunks shortly after the book opens so paging stays instant.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      for (const loadPage of HANDBOOK_PAGE_LOADERS) {
+        void loadPage().catch(() => {});
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const triggerSectionResetFeedback = (section: 'lantern' | 'audio') => {
@@ -312,13 +345,13 @@ export function SurvivalHandbookModal({
   };
 
   const previousPage = pageHistory.length > 0 ? pageHistory[pageHistory.length - 1] : null;
-  const previousChapter = previousPage !== null ? CHAPTER_TABS[previousPage] : null;
-  const currentChapter = CHAPTER_TABS[currentPage] ?? CHAPTER_TABS[0];
+  const previousChapter = previousPage !== null ? chapterTabs[previousPage] : null;
+  const currentChapter = chapterTabs[currentPage] ?? chapterTabs[0];
   const activeBookmarkObj = activeBookmarkId
     ? HANDBOOK_BOOKMARKS.find((b) => b.id === activeBookmarkId && b.page === currentPage) ?? null
     : null;
   const visibleHistoryTrail = pageHistory
-    .map((page, index) => ({ page, index, label: CHAPTER_TABS[page]?.label ?? `Page ${page + 1}` }))
+    .map((page, index) => ({ page, index, label: chapterTabs[page]?.label ?? `Page ${page + 1}` }))
     .slice(-3);
 
   const filteredQuickRefGroups = QUICK_REF_CONTROL_GROUPS.map((group) => ({
@@ -343,32 +376,6 @@ export function SurvivalHandbookModal({
     filteredEquipmentItems.length +
     filteredCommsItems.length +
     filteredMacros.length;
-
-  const renderQuickRefBadgeClass = (accent?: QuickRefControlItem['accent']) => {
-    if (accent === 'gold') {
-      return 'border-[#d4a037]/50 bg-[#2b1f13] font-bold text-[#f4c55b]';
-    }
-    if (accent === 'ember') {
-      return 'border-[#e86a28]/60 bg-[#2b1710] font-bold text-[#f7b08a]';
-    }
-    return 'border-white/20 bg-[#16120d] text-[#f2ece1]';
-  };
-
-  const renderHighlightedText = (text: string) => {
-    if (!quickRefQuery.trim()) return text;
-    return splitTextBySearchTokens(text, quickRefQuery).map((segment, index) =>
-      segment.highlighted ? (
-        <mark
-          key={`${index}-${segment.text}`}
-          className="rounded-sm bg-[#f4c55b]/30 px-0.5 font-semibold text-[#ffe699] ring-1 ring-[#f4c55b]/45"
-        >
-          {segment.text}
-        </mark>
-      ) : (
-        <span key={`${index}-${segment.text}`}>{segment.text}</span>
-      ),
-    );
-  };
 
   const renderPageThumbnailPreview = (page: number, isActive: boolean) => {
     const barColor = isActive ? 'bg-[#f4c55b]/65' : 'bg-[#d4a037]/30';
@@ -449,6 +456,17 @@ export function SurvivalHandbookModal({
             </div>
           </div>
         );
+      case 7: // Tamil Heritage: temple silhouette / columns
+        return (
+          <div className="flex flex-col justify-center gap-0.5 w-full h-full">
+            <div className="mx-auto h-1 w-3 rounded-t-full bg-[#f4c55b]/80" />
+            <div className="flex items-center justify-center gap-0.5">
+              <span className="h-2 w-0.5 rounded-[1px] bg-[#d4a037]/80" />
+              <span className="h-2 w-0.5 rounded-[1px] bg-[#d4a037]/80" />
+              <span className="h-2 w-0.5 rounded-[1px] bg-[#d4a037]/80" />
+            </div>
+          </div>
+        );
       default: // Quick-Ref: search bar + 2-col cheat grid
         return (
           <div className="flex flex-col gap-0.5 w-full h-full">
@@ -459,6 +477,81 @@ export function SurvivalHandbookModal({
             </div>
           </div>
         );
+    }
+  };
+
+  const renderCurrentPage = () => {
+    switch (currentPage) {
+      case 0:
+        return (
+          <HandbookPage0
+            lanternMode={lanternMode}
+            lanternColor={lanternColor}
+            touchMode={touchMode}
+            micActive={micActive}
+            unlockBadges={unlockBadges}
+            onToggleLanternMode={onToggleLanternMode}
+            onSelectLanternColor={onSelectLanternColor}
+            onToggleMic={onToggleMic}
+          />
+        );
+      case 1:
+        return (
+          <HandbookPage1
+            highlightedSectionId={highlightedSectionId}
+            quickChatMacros={quickChatMacros}
+          />
+        );
+      case 2:
+        return <HandbookPage2 />;
+      case 3:
+        return <HandbookPage3 />;
+      case 4:
+        return <HandbookPage4 touchMode={touchMode} />;
+      case 5:
+        return (
+          <HandbookPage5
+            lanternMode={lanternMode}
+            lanternColor={lanternColor}
+            footstepSound={footstepSound}
+            ambientVolume={ambientVolume}
+            showCompass={showCompass}
+            rules={rules}
+            micActive={micActive}
+            speakerEnabled={speakerEnabled}
+            touchMode={touchMode}
+            highlightedSectionId={highlightedSectionId}
+            justResetSection={justResetSection}
+            unlockBadges={unlockBadges}
+            onToggleLanternMode={onToggleLanternMode}
+            onSelectLanternColor={onSelectLanternColor}
+            onChangeAmbientVolume={onChangeAmbientVolume}
+            onSelectFootstepSound={onSelectFootstepSound}
+            onToggleShowCompass={onToggleShowCompass}
+            onChangeRules={onChangeRules}
+            onToggleMic={onToggleMic}
+            onToggleSpeaker={onToggleSpeaker}
+            onResetLanternSettings={onResetLanternSettings}
+            onResetAudioSettings={onResetAudioSettings}
+            triggerSectionResetFeedback={triggerSectionResetFeedback}
+          />
+        );
+      case 6:
+        return (
+          <HandbookPage6
+            quickRefQuery={quickRefQuery}
+            onQuickRefQueryChange={setQuickRefQuery}
+            filteredMovementItems={filteredMovementItems}
+            filteredEquipmentItems={filteredEquipmentItems}
+            filteredCommsItems={filteredCommsItems}
+            filteredMacros={filteredMacros}
+            totalQuickRefMatches={totalQuickRefMatches}
+          />
+        );
+      case 7:
+        return <HandbookPage7 />;
+      default:
+        return null;
     }
   };
 
@@ -596,7 +689,7 @@ export function SurvivalHandbookModal({
             <span className="hidden sm:block px-2 pt-0.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#9c8d76]">
               Chapters
             </span>
-            {CHAPTER_TABS.map((tab, idx) => {
+            {chapterTabs.map((tab, idx) => {
               const Icon = tab.icon;
               const isActive = currentPage === tab.page;
               return (
@@ -668,1138 +761,15 @@ export function SurvivalHandbookModal({
                     : ''
               }
             >
-          {/* PAGE 1: FIELD BAG EQUIPMENT */}
-          {currentPage === 0 && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-[#d4a037]/25 pb-2">
-                <div>
-                  <h3 className="text-base font-bold text-[#f4c55b]">
-                    Expedition Pack & Gear Slots
-                  </h3>
-                  <p className="text-xs text-[#b8a88a]">
-                    The explorer carries a leather rucksack equipped for survival in dark labyrinths.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#d4a037]/40 bg-[#251a10] px-2.5 py-1 text-center">
-                  <span className="text-[10px] uppercase font-bold text-[#f4c55b]">Pack Weight</span>
-                  <p className="text-xs font-mono font-bold text-[#f2ece1]">Light (Full Sprint)</p>
-                </div>
+          <Suspense
+            fallback={
+              <div className="flex min-h-[220px] items-center justify-center text-xs text-[#a39480]">
+                Turning page...
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Lantern item card */}
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                        <Flashlight className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-[#f2ece1]">Expedition Lantern</h4>
-                        <span className="text-[10px] text-[#4ad295] font-semibold">
-                          Wide 16m · Focused 30m
-                        </span>
-                      </div>
-                    </div>
-                    {onToggleLanternMode && (
-                      <button
-                        type="button"
-                        onClick={onToggleLanternMode}
-                        className="rounded-md border border-[#d4a037]/50 bg-[#291e12] px-2.5 py-1 text-xs font-bold text-[#f4c55b] transition-colors hover:border-[#f4c55b]"
-                      >
-                        {lanternMode === 'wide' ? 'Wide Flood (16m) [G]' : 'Focused Spot (30m) [G]'}
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Every run starts with the lantern OFF. Press G (or gamepad B / D-pad Up, or the HUD light button) to toggle it ON and OFF. Choose Wide Flood (16m) or Focused Spot Beam (30m) in Settings. Switch it off to navigate stealthily with natural ambient sight.
-                  </p>
-                  {onSelectLanternColor && (
-                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 text-[11px]">
-                      <span className="text-[#a39480]">Beam Tint:</span>
-                      <div className="flex items-center gap-1.5">
-                        {LANTERN_COLOR_PRESETS.map((preset) => {
-                          const selected = lanternColor === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() => onSelectLanternColor(preset.id)}
-                              title={`${preset.label} (${preset.tone})`}
-                              aria-label={`Set lantern color to ${preset.label} (${preset.tone})`}
-                              aria-pressed={selected}
-                              className={`h-4 w-4 rounded-full border transition-transform ${
-                                selected
-                                  ? 'scale-110 border-[#f4c55b] ring-2 ring-[#f4c55b]/45'
-                                  : 'border-white/25 hover:scale-105'
-                              }`}
-                              style={{ backgroundColor: preset.hex }}
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Trail Markers card */}
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                      <Flame className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-[#f2ece1]">Trail Markers & Flares</h4>
-                      <span className="text-[10px] text-[#f4c55b]">4 Charges (Recharges Over Time)</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Press [Q] while facing a wall to scribe chalk marks, or aim ahead in corridors to
-                    drop a glowing flare visible through fog.
-                  </p>
-                  <div className="flex gap-2 text-[10px] font-mono text-[#c7b99c] pt-1 border-t border-white/5">
-                    <span>[Q] Chalk / Flare</span>
-                    <span>·</span>
-                    <span>[V] 3D Ping</span>
-                  </div>
-                </div>
-
-                {/* Spatial Radar & Pings */}
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                      <MapPin className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-[#f2ece1]">Spatial Echo Pings</h4>
-                      <span className="text-[10px] text-[#4ad295]">Wall & Gate Highlighting</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Press [V] or Middle Mouse Click while looking at walls, gates, pressure plates, or
-                    relics. Sends a 3D acoustic ping that alerts all squadmates with precise distance.
-                  </p>
-                </div>
-
-                {/* Field Radio & Comms */}
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                        <Radio className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-[#f2ece1]">Field Voice Radio</h4>
-                        <span className="text-[10px] text-[#c7b99c]">Spatial WebRTC Audio</span>
-                      </div>
-                    </div>
-                    {onToggleMic && (
-                      <button
-                        type="button"
-                        onClick={onToggleMic}
-                        className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all ${
-                          micActive
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {micActive ? 'Mic ON' : 'Mic Muted'}
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Hands-free peer-to-peer voice channel with realistic 3D acoustic falloff. Teammates
-                    sound closer as you approach and muffled behind thick labyrinth walls.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 2: CONTROLS & KEYBOARD SHORTCUTS */}
-          {currentPage === 1 && (
-            <div
-              id="handbook-section-controls"
-              className={`space-y-4 rounded-xl transition-all duration-300 ${
-                highlightedSectionId === 'handbook-section-controls'
-                  ? 'ring-2 ring-[#f4c55b]/75 bg-[#241b11]/55 p-2 -m-2'
-                  : ''
-              }`}
-            >
-              <div className="border-b border-[#d4a037]/25 pb-2">
-                <h3 className="text-base font-bold text-[#f4c55b]">
-                  Field Manual: Movement & Key Controls
-                </h3>
-                <p className="text-xs text-[#b8a88a]">
-                  Master all keyboard shortcuts and pointer lock mechanics to escape at record pace.
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] divide-y divide-white/5">
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <kbd className="rounded border border-[#d4a037]/50 bg-[#2b1f13] px-2 py-0.5 font-mono font-bold text-[#f4c55b]">
-                        R
-                      </kbd>
-                      <span className="text-[#a39480]">or</span>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                        Shift
-                      </kbd>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Run / Sprint Speed</span>
-                      <p className="text-[10px] text-[#4ad295]">Increases move speed to 7.1 m/s</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div className="flex items-center gap-1.5 font-mono">
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-1.5 py-0.5 text-[#f2ece1]">
-                        W
-                      </kbd>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-1.5 py-0.5 text-[#f2ece1]">
-                        A
-                      </kbd>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-1.5 py-0.5 text-[#f2ece1]">
-                        S
-                      </kbd>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-1.5 py-0.5 text-[#f2ece1]">
-                        D
-                      </kbd>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Walk / Strafe</span>
-                      <p className="text-[10px] text-[#b8a88a]">Smooth collision around corners</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-[#d4a037]/50 bg-[#2b1f13] px-2 py-0.5 font-mono font-bold text-[#f4c55b]">
-                      G
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Toggle Lantern Light</span>
-                      <p className="text-[10px] text-[#4ad295]">
-                        Starts OFF - toggle ON / OFF using the Wide or Spot beam from Settings
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      P
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Toggle Mouse Look</span>
-                      <p className="text-[10px] text-[#b8a88a]">
-                        Locks or releases the cursor · F toggles fullscreen
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      Q
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Drop Chalk / Flare</span>
-                      <p className="text-[10px] text-[#b8a88a]">Leaves navigational trail markers</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      V
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Send Spatial Ping</span>
-                      <p className="text-[10px] text-[#b8a88a]">Highlights points of interest</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      Space
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Jump</span>
-                      <p className="text-[10px] text-[#b8a88a]">
-                        Local hop in the lobby or maze - never bypasses walls, gates or timers
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                      E
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Pull Switch Lever</span>
-                      <p className="text-[10px] text-[#b8a88a]">Opens linked stone gates</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                        C
-                      </kbd>
-                      <span className="text-[#a39480]">/</span>
-                      <kbd className="rounded border border-white/20 bg-[#16120d] px-2 py-0.5 font-mono text-[#f2ece1]">
-                        T
-                      </kbd>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f2ece1]">Callouts / Team Chat</span>
-                      <p className="text-[10px] text-[#b8a88a]">Opens callout wheel or squad chat</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3.5 py-2 text-xs bg-[#241a10]/50">
-                    <kbd className="rounded border border-[#e86a28]/60 bg-[#2b1710] px-2 py-0.5 font-mono font-bold text-[#f7b08a]">
-                      ESC
-                    </kbd>
-                    <div className="text-right">
-                      <span className="font-semibold text-[#f7b08a]">Release Pointer Lock</span>
-                      <p className="text-[10px] text-[#c7b99c]">
-                        Frees mouse cursor to click bag, handbook, or audio without pause popups!
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {quickChatMacros.length > 0 && (
-                  <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-[#f4c55b]">
-                        Quick-Chat Macro Shortcuts
-                      </span>
-                      <span className="text-[10px] text-[#a39480]">Customizable in Settings</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {quickChatMacros.map((macro) => (
-                        <div
-                          key={macro.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#15100a] px-2.5 py-1.5 text-[11px]"
-                        >
-                          <span className="truncate text-[#dcd6cb]">{macro.phrase}</span>
-                          <kbd className="shrink-0 rounded border border-[#d4a037]/45 bg-[#2b1f13] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#f4c55b]">
-                            {formatMacroKeyLabel(macro.keyCode)}
-                          </kbd>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 3: CORE GAME MODES */}
-          {currentPage === 2 && (
-            <div className="space-y-4">
-              <div className="border-b border-[#d4a037]/25 pb-2">
-                <h3 className="text-base font-bold text-[#f4c55b]">
-                  Core Game Modes & Labyrinth Progression
-                </h3>
-                <p className="text-xs text-[#b8a88a]">
-                  Explore solo or in squads across ancient architectures and procedural ruins.
-                </p>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <Trophy className="h-4 w-4 text-[#f4c55b]" />
-                    <h4 className="font-bold text-[#f2ece1]">1. Campaign Mode (30 Mazes)</h4>
-                  </div>
-                  <p className="text-[#b8a88a] leading-relaxed text-[11px]">
-                    Progress through 30 hand-designed ancient labyrinths: The Sunken Vestibule,
-                    Desert Relics, Ashen Depths, Obsidian Core, Concrete Bunker, and Steel Labyrinth.
-                    Escape each level to unlock the next. Earn Gold, Silver, or Bronze medals against
-                    strict par times.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <Layers className="h-4 w-4 text-[#f4c55b]" />
-                    <h4 className="font-bold text-[#f2ece1]">2. Squad Rooms (Co-op)</h4>
-                  </div>
-                  <p className="text-[#b8a88a] leading-relaxed text-[11px]">
-                    Create a private room, share its 6-letter code with friends and explore together
-                    (up to 4 players). Teammates can stand on timed pressure plates to open shortcut
-                    gates for one another. Anyone who finishes first can walk back in to guide the rest.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <Zap className="h-4 w-4 text-[#f7b08a]" />
-                    <h4 className="font-bold text-[#f2ece1]">3. Maze Royale (up to 4 players)</h4>
-                  </div>
-                  <p className="text-[#b8a88a] leading-relaxed text-[11px]">
-                    The host turns on Royale in the lobby. Everyone starts together and races to the
-                    hidden exit. The first player out wins, then everyone else has 60 seconds to
-                    escape before the standings are shown.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 4: SPECIAL CHALLENGES */}
-          {currentPage === 3 && (
-            <div className="space-y-4">
-              <div className="border-b border-[#d4a037]/25 pb-2">
-                <h3 className="text-base font-bold text-[#f4c55b]">
-                  Special Challenges & Secret Trials
-                </h3>
-                <p className="text-xs text-[#b8a88a]">
-                  Push your spatial navigation skills with daily challenges and dynamic rules.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                      <Sparkles className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-[#f2ece1]">Daily Trial</h4>
-                      <span className="text-[10px] text-[#4ad295]">Shared Global Seed</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    A deterministic procedural maze updated every midnight (UTC). All players
-                    worldwide face the exact same layout, weather, and par time for that date.
-                    Compete for the day's record! It does not change campaign progress.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                      <Layers className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-[#f2ece1]">Endless Generator</h4>
-                      <span className="text-[10px] text-[#f4c55b]">Infinite Variations</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Generate infinite labyrinths by picking your preferred size (Compact, Standard,
-                    Grand), difficulty tier, material theme and weather. The seed code is
-                    shareable: the same seed always builds the same maze, and each seed keeps its
-                    own best time and ghost.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#332213] text-[#f7b08a]">
-                      <Ghost className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-[#f2ece1]">Ghost Racing (PB)</h4>
-                      <span className="text-[10px] text-[#c7b99c]">Race Your Own Shadow</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Your personal best run is recorded as a path (about ten samples per second).
-                    When replaying a maze, your translucent ghost runs beside you so you can shave
-                    seconds off your record. It is a pace guide only and never blocks you.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#332213] text-[#f4c55b]">
-                      <Eye className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-[#f2ece1]">Relic Hunt Mode</h4>
-                      <span className="text-[10px] text-[#4ad295]">Sealed Exit Portals</span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#b8a88a] leading-relaxed">
-                    Ancient glowing relics are scattered throughout the corridors. The exit archway
-                    remains sealed by heavy stone runes until every relic has been collected!
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 5: LABYRINTH MECHANISMS & SECRETS */}
-          {currentPage === 4 && (
-            <div className="space-y-4">
-              <div className="border-b border-[#d4a037]/25 pb-2">
-                <h3 className="text-base font-bold text-[#f4c55b]">
-                  Labyrinth Mechanisms & Navigation Secrets
-                </h3>
-                <p className="text-xs text-[#b8a88a]">
-                  Ancient devices engineered into the floor and walls of each ruin.
-                </p>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <h4 className="font-bold text-[#f4c55b]">Pressure Plates (Golden Glyphs)</h4>
-                  <p className="text-[#b8a88a] text-[11px] leading-relaxed">
-                    Stepping on a golden pressure plate lowers heavy stone shortcut gates. Once you
-                    step off, an 18-second latch countdown begins before the gate slides closed again.
-                    In co-op, teammates can hold plates for each other.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <h4 className="font-bold text-[#f4c55b]">Lever Switches</h4>
-                  <p className="text-[#b8a88a] text-[11px] leading-relaxed">
-                    Mounted on stone pillars. Approach within 3 meters and press [E] to throw the
-                    lever. Activates a 24-second gate mechanism.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <h4 className="font-bold text-[#f4c55b]">Celestial Exit Proximity Chime</h4>
-                  <p className="text-[#b8a88a] text-[11px] leading-relaxed">
-                    Listen to the ambient audio! A celestial harmonic chime rings with increasing
-                    frequency and pitch whenever you are within 9.5 meters of the exit gateway. Follow
-                    the melody when lost.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-1.5">
-                  <h4 className="font-bold text-[#f4c55b]">Wall Collisions & Sound Cues</h4>
-                  <p className="text-[#b8a88a] text-[11px] leading-relaxed">
-                    Bumping into walls at sprint speed dampens momentum with a soft stone thud. Footstep
-                    audio reflects ground materials: wet stone splashes, limestone echoes, and metallic
-                    grates.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 6: INTERACTIVE FEATURE TOGGLES */}
-          {currentPage === 5 && (
-            <div className="space-y-5">
-              <div className="border-b border-[#d4a037]/25 pb-2">
-                <h3 className="text-base font-bold text-[#f4c55b]">
-                  Interactive Feature Toggles
-                </h3>
-                <p className="text-xs text-[#b8a88a]">
-                  Directly toggle game mechanisms, equipment, and accessibility preferences.
-                </p>
-              </div>
-
-              {/* Lantern Controls Section */}
-              <div
-                id="handbook-section-lantern"
-                className={`space-y-2.5 rounded-xl transition-all duration-300 ${
-                  highlightedSectionId === 'handbook-section-lantern'
-                    ? 'ring-2 ring-[#f4c55b]/80 bg-[#261c11]/65 p-2.5 -m-2.5'
-                    : ''
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                    <Flashlight className="h-3.5 w-3.5" />
-                    <span>Lantern Controls</span>
-                  </div>
-                  {onResetLanternSettings && (
-                    <div className="flex items-center gap-2">
-                      {justResetSection === 'lantern' && (
-                        <span className="text-[10px] font-semibold text-[#4ad295]">
-                          Defaults restored
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onResetLanternSettings();
-                          triggerSectionResetFeedback('lantern');
-                        }}
-                        aria-label="Reset Lantern Controls page to defaults"
-                        className="inline-flex items-center gap-1 rounded-md border border-[#d4a037]/40 bg-[#251a10] px-2 py-1 text-[11px] font-semibold text-[#f4c55b] hover:border-[#f4c55b] hover:bg-[#322313] transition-colors"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>Reset Page</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Lantern light cycle toggle */}
-                {onToggleLanternMode && (
-                  <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                    <div className="flex items-center gap-2">
-                      <Flashlight className="h-4 w-4 text-[#f4c55b]" />
-                      <div>
-                        <span className="text-xs font-bold text-[#f2ece1]">Lantern Light [G]</span>
-                        <p className="text-[10px] text-[#b8a88a]">
-                          Starts OFF - toggle ON / OFF with your configured Wide or Spot beam
-                        </p>
-                      </div>
-                    </div>
-                    <span className="rounded-lg border border-[#d4a037]/50 bg-[#291e12] px-3 py-1 text-xs font-bold text-[#f4c55b]">
-                      {lanternMode === 'wide' ? 'Wide (16m)' : 'Spot (30m)'}
-                    </span>
-                  </div>
-                )}
-
-                {/* Lantern Color tint palette */}
-                {onSelectLanternColor && (
-                  <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Palette className="h-4 w-4 text-[#f4c55b]" />
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Lantern Color</span>
-                          <p className="text-[10px] text-[#b8a88a]">
-                            Tint applied to your wide floodlight and focused spot beam
-                          </p>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-[#d4a037]/35 bg-[#16100a] px-2 py-0.5 text-[11px] font-semibold text-[#f4c55b]">
-                        <span
-                          className="h-2.5 w-2.5 rounded-full border border-white/30"
-                          style={{ backgroundColor: activeColorPreset.hex }}
-                        />
-                        {activeColorPreset.label} · {activeColorPreset.tone}
-                      </span>
-                    </div>
-
-                    <div
-                      role="radiogroup"
-                      aria-label="Lantern Color"
-                      className="grid grid-cols-2 sm:grid-cols-5 gap-2"
-                    >
-                      {LANTERN_COLOR_PRESETS.map((preset) => {
-                        const active = lanternColor === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => onSelectLanternColor(preset.id)}
-                            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-all ${
-                              active
-                                ? 'border-[#d4a037] bg-[#2f2214] text-[#f4c55b] shadow-sm'
-                                : 'border-white/10 bg-[#15100a] text-[#dcd6cb] hover:border-[#d4a037]/50 hover:bg-[#221910]'
-                            }`}
-                          >
-                            <span
-                              className="h-4 w-4 shrink-0 rounded-full border border-white/30 shadow-inner"
-                              style={{
-                                backgroundColor: preset.hex,
-                                boxShadow: active ? `0 0 8px ${preset.hex}80` : undefined,
-                              }}
-                            />
-                            <span className="min-w-0 leading-tight">
-                              <span className="block truncate text-[11px] font-bold">
-                                {preset.label}
-                              </span>
-                              <span className="block text-[9px] uppercase tracking-wide text-[#a39480]">
-                                {preset.tone}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Audio Settings Section */}
-              {(onToggleMic ||
-                onToggleSpeaker ||
-                onChangeAmbientVolume ||
-                onSelectFootstepSound ||
-                onResetAudioSettings) && (
-                <div
-                  id="handbook-section-audio"
-                  className={`space-y-2.5 rounded-xl transition-all duration-300 ${
-                    highlightedSectionId === 'handbook-section-audio'
-                      ? 'ring-2 ring-[#f4c55b]/80 bg-[#261c11]/65 p-2.5 -m-2.5'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                      <Volume2 className="h-3.5 w-3.5" />
-                      <span>Audio Settings</span>
-                    </div>
-                    {onResetAudioSettings && (
-                      <div className="flex items-center gap-2">
-                        {justResetSection === 'audio' && (
-                          <span className="text-[10px] font-semibold text-[#4ad295]">
-                            Defaults restored
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onResetAudioSettings();
-                            triggerSectionResetFeedback('audio');
-                          }}
-                          aria-label="Reset Audio Settings page to defaults"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#d4a037]/40 bg-[#251a10] px-2 py-1 text-[11px] font-semibold text-[#f4c55b] hover:border-[#f4c55b] hover:bg-[#322313] transition-colors"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Reset Page</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Microphone toggle */}
-                  {onToggleMic && (
-                    <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        {micActive ? (
-                          <Mic className="h-4 w-4 text-[#4ad295]" />
-                        ) : (
-                          <MicOff className="h-4 w-4 text-[#9ca3af]" />
-                        )}
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Team Voice Microphone</span>
-                          <p className="text-[10px] text-[#b8a88a]">Spatial voice channel</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onToggleMic}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                          micActive
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {micActive ? 'Mic Active' : 'Mic Muted'}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Speaker audio toggle */}
-                  {onToggleSpeaker && (
-                    <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        {speakerEnabled ? (
-                          <Volume2 className="h-4 w-4 text-[#4ad295]" />
-                        ) : (
-                          <VolumeX className="h-4 w-4 text-[#9ca3af]" />
-                        )}
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Master Speaker Sound</span>
-                          <p className="text-[10px] text-[#b8a88a]">Game atmosphere & teammates</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onToggleSpeaker}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                          speakerEnabled
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {speakerEnabled ? 'Sound ON' : 'Muted'}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Ambient Maze Soundscape Volume Slider */}
-                  {onChangeAmbientVolume && (
-                    <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Wind className="h-4 w-4 text-[#f4c55b]" />
-                          <div>
-                            <span className="text-xs font-bold text-[#f2ece1]">
-                              Ambient Maze Soundscape
-                            </span>
-                            <p className="text-[10px] text-[#b8a88a]">
-                              Balance wind &amp; weather ambience separately from footsteps and voice chat
-                            </p>
-                          </div>
-                        </div>
-                        <span className="font-mono text-xs font-bold text-[#f4c55b] bg-[#16100a] border border-[#d4a037]/35 px-2 py-0.5 rounded-md">
-                          {Math.round(ambientVolume * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={ambientVolume}
-                        aria-label="Ambient Maze Soundscape Volume"
-                        onChange={(e) => onChangeAmbientVolume(Number(e.target.value))}
-                        className="w-full accent-[#d4a037] cursor-pointer"
-                      />
-                    </div>
-                  )}
-
-                  {/* Footstep Sound Selector */}
-                  {onSelectFootstepSound && (
-                    <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Footprints className="h-4 w-4 text-[#f4c55b]" />
-                          <div>
-                            <span className="text-xs font-bold text-[#f2ece1]">
-                              Footstep Sound
-                            </span>
-                            <p className="text-[10px] text-[#b8a88a]">
-                              Choose stride weight for stealth or corridor atmosphere
-                            </p>
-                          </div>
-                        </div>
-                        <span className="rounded-md border border-[#d4a037]/35 bg-[#16100a] px-2 py-0.5 text-[11px] font-semibold text-[#f4c55b]">
-                          {activeFootstepOption.label}
-                        </span>
-                      </div>
-
-                      <div
-                        role="radiogroup"
-                        aria-label="Footstep Sound"
-                        className="grid grid-cols-1 sm:grid-cols-3 gap-2"
-                      >
-                        {FOOTSTEP_SOUND_OPTIONS.map((option) => {
-                          const selected = footstepSound === option.id;
-                          return (
-                            <button
-                              key={option.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => onSelectFootstepSound(option.id)}
-                              className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-all ${
-                                selected
-                                  ? 'border-[#d4a037] bg-[#2f2214] text-[#f4c55b] shadow-sm'
-                                  : 'border-white/10 bg-[#15100a] text-[#dcd6cb] hover:border-[#d4a037]/50 hover:bg-[#221910]'
-                              }`}
-                            >
-                              <span className="text-[11px] font-bold leading-tight">
-                                {option.label}
-                              </span>
-                              <span className="mt-0.5 text-[10px] leading-snug text-[#a39480]">
-                                {option.description}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* HUD & Gameplay Rules Section */}
-              {(onToggleShowCompass || onChangeRules) && (
-                <div
-                  id="handbook-section-hud"
-                  className={`space-y-2.5 rounded-xl transition-all duration-300 ${
-                    highlightedSectionId === 'handbook-section-hud'
-                      ? 'ring-2 ring-[#f4c55b]/80 bg-[#261c11]/65 p-2.5 -m-2.5'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                    <Compass className="h-3.5 w-3.5" />
-                    <span>HUD &amp; Gameplay Rules</span>
-                  </div>
-
-                  {/* Persistent HUD Compass Bar Toggle */}
-                  {onToggleShowCompass && (
-                    <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <Compass className="h-4 w-4 text-[#f4c55b]" />
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Show Compass</span>
-                          <p className="text-[10px] text-[#b8a88a]">
-                            Persistent top HUD directional compass bar during exploration
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        aria-pressed={showCompass}
-                        onClick={onToggleShowCompass}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                          showCompass
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {showCompass ? 'ON' : 'OFF'}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Ghost PB Racer */}
-                  {onChangeRules && (
-                    <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <Ghost className="h-4 w-4 text-[#f7b08a]" />
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Personal Best Ghost</span>
-                          <p className="text-[10px] text-[#b8a88a]">Translucent runner shadow</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeRules({ ...rules, ghostEnabled: !rules.ghostEnabled })
-                        }
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                          rules.ghostEnabled
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {rules.ghostEnabled ? 'Enabled' : 'Disabled'}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Relic Hunt Mode rule */}
-                  {onChangeRules && (
-                    <div className="flex items-center justify-between rounded-xl border border-[#d4a037]/35 bg-[#1f170f] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <Eye className="h-4 w-4 text-[#f4c55b]" />
-                        <div>
-                          <span className="text-xs font-bold text-[#f2ece1]">Relic Collection Rule</span>
-                          <p className="text-[10px] text-[#b8a88a]">Exit locked until all relics gathered</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeRules({ ...rules, relicHunt: !rules.relicHunt })
-                        }
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                          rules.relicHunt
-                            ? 'border border-[#4ad295]/60 bg-[#0d2117] text-[#4ad295]'
-                            : 'border border-white/20 bg-[#16120d] text-[#9ca3af]'
-                        }`}
-                      >
-                        {rules.relicHunt ? 'Relic Hunt' : 'Standard'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* PAGE 7: QUICK-REF CONTROL CHEAT SHEET */}
-          {currentPage === 6 && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d4a037]/25 pb-2">
-                <div>
-                  <h3 className="text-base font-bold text-[#f4c55b]">
-                    Quick-Reference Control Sheet
-                  </h3>
-                  <p className="text-xs text-[#b8a88a]">
-                    At-a-glance cheat sheet of movement, interaction keys, comms, and macro bindings.
-                  </p>
-                </div>
-                <span className="rounded-md border border-[#d4a037]/35 bg-[#251a10] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#f4c55b]">
-                  {quickRefQuery.trim()
-                    ? `${totalQuickRefMatches} ${totalQuickRefMatches === 1 ? 'Match' : 'Matches'}`
-                    : 'In-Game Cheat Sheet'}
-                </span>
-              </div>
-
-              {/* Keyword Search Bar */}
-              <div className="relative">
-                <Search
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#d4a037]"
-                />
-                <input
-                  type="text"
-                  value={quickRefQuery}
-                  onChange={(e) => setQuickRefQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && quickRefQuery) {
-                      e.stopPropagation();
-                      setQuickRefQuery('');
-                    }
-                  }}
-                  placeholder="Filter controls by keyword (e.g. sprint, G, lantern, ping, macro)..."
-                  aria-label="Filter controls by keyword"
-                  className="w-full rounded-xl border border-[#d4a037]/35 bg-[#1b140d] py-2 pl-8 pr-8 text-xs text-[#f2ece1] placeholder:text-[#786b58] focus:border-[#f4c55b] focus:outline-none focus:ring-1 focus:ring-[#f4c55b]/40 transition-colors"
-                />
-                {quickRefQuery.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setQuickRefQuery('')}
-                    aria-label="Clear control search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#a39480] hover:bg-[#2b1f13] hover:text-[#f4c55b] transition-colors"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {totalQuickRefMatches === 0 ? (
-                <div className="rounded-xl border border-[#d4a037]/30 bg-[#1f170f] p-6 text-center space-y-2">
-                  <p className="text-xs font-semibold text-[#f2ece1]">
-                    No controls matched &ldquo;{quickRefQuery.trim()}&rdquo;
-                  </p>
-                  <p className="text-[11px] text-[#a39480]">
-                    Try searching for a key name (W, R, G, P, Q, V, E, C, T, ESC) or an action like
-                    sprint, lantern, relic, or chat.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setQuickRefQuery('')}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#d4a037]/45 bg-[#291e12] px-3 py-1 text-[11px] font-semibold text-[#f4c55b] hover:border-[#f4c55b]"
-                  >
-                    Clear Search
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {(filteredMovementItems.length > 0 || filteredEquipmentItems.length > 0) && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                      {/* Movement & Camera */}
-                      {filteredMovementItems.length > 0 && (
-                        <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                            <Compass className="h-3.5 w-3.5" />
-                            <span>Movement &amp; Camera</span>
-                          </div>
-                          <div className="divide-y divide-white/5 text-[11px]">
-                            {filteredMovementItems.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex items-center justify-between gap-2 py-1.5"
-                              >
-                                <span
-                                  className={
-                                    item.accent === 'ember' ? 'text-[#f7b08a]' : 'text-[#dcd6cb]'
-                                  }
-                                >
-                                  {renderHighlightedText(item.label)}
-                                </span>
-                                <kbd
-                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${renderQuickRefBadgeClass(item.accent)}`}
-                                >
-                                  {renderHighlightedText(item.keyLabel)}
-                                </kbd>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Equipment & Interactions */}
-                      {filteredEquipmentItems.length > 0 && (
-                        <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                            <Flashlight className="h-3.5 w-3.5" />
-                            <span>Equipment &amp; Interactions</span>
-                          </div>
-                          <div className="divide-y divide-white/5 text-[11px]">
-                            {filteredEquipmentItems.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex items-center justify-between gap-2 py-1.5"
-                              >
-                                <span className="text-[#dcd6cb]">
-                                  {renderHighlightedText(item.label)}
-                                </span>
-                                <kbd
-                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${renderQuickRefBadgeClass(item.accent)}`}
-                                >
-                                  {renderHighlightedText(item.keyLabel)}
-                                </kbd>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Team Comms & HUD */}
-                  {filteredCommsItems.length > 0 && (
-                    <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-2">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                        <Radio className="h-3.5 w-3.5" />
-                        <span>Team Comms &amp; Interface</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                        {filteredCommsItems.map((item) => (
-                          <div
-                            key={item.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#15100a] px-2.5 py-1.5"
-                          >
-                            <span className="text-[#dcd6cb]">
-                              {renderHighlightedText(item.label)}
-                            </span>
-                            <kbd
-                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${renderQuickRefBadgeClass(item.accent)}`}
-                            >
-                              {renderHighlightedText(item.keyLabel)}
-                            </kbd>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick-Chat Macro Shortcuts */}
-                  {filteredMacros.length > 0 && (
-                    <div className="rounded-xl border border-[#d4a037]/35 bg-[#1f170f] p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#d4a037]">
-                          <Keyboard className="h-3.5 w-3.5" />
-                          <span>Quick-Chat Macro Shortcuts</span>
-                        </div>
-                        <span className="text-[10px] text-[#a39480]">
-                          Instant squad phrases · Customize in Settings
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {filteredMacros.map((macro) => {
-                          const bound = Boolean(macro.keyCode);
-                          return (
-                            <div
-                              key={macro.id}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#15100a] px-2.5 py-1.5 text-[11px]"
-                            >
-                              <span className="truncate text-[#dcd6cb]">
-                                {renderHighlightedText(macro.phrase)}
-                              </span>
-                              <kbd
-                                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                  bound
-                                    ? 'border-[#d4a037]/45 bg-[#2b1f13] text-[#f4c55b]'
-                                    : 'border-white/15 bg-[#19140e] text-[#786b58]'
-                                }`}
-                              >
-                                {renderHighlightedText(formatMacroKeyLabel(macro.keyCode))}
-                              </kbd>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
+            }
+          >
+            {renderCurrentPage()}
+          </Suspense>
             </div>
           </div>
         </div>
@@ -1811,7 +781,7 @@ export function SurvivalHandbookModal({
             className="border-t border-[#d4a037]/25 bg-[#17110b] px-3 py-2"
           >
             <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
-              {CHAPTER_TABS.map((tab, idx) => {
+              {chapterTabs.map((tab, idx) => {
                 const Icon = tab.icon;
                 const isActive = currentPage === tab.page;
                 return (

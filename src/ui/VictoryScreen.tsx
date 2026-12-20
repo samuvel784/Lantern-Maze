@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, Award, Ghost, RotateCcw, Share2, Sparkles, Trophy, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Award, Ghost, RotateCcw, Share2, Sparkles, Star, Trophy, Users } from 'lucide-react';
 import {
   evaluateMedal,
   formatSplitDelta,
@@ -14,6 +14,7 @@ import type {
 } from '../../shared/types.ts';
 import { PLAYER_COLORS } from '../game/GameConfig.ts';
 import type { CampaignStats } from '../storage/CampaignStorage.ts';
+import { maxStarsForMaze, starCountForRun } from '../storage/StarStorage.ts';
 import { VictoryParticles } from './VictoryParticles.tsx';
 import { ResultCardModal } from './ResultCardModal.tsx';
 import { RecapMap } from './RecapMap.tsx';
@@ -42,6 +43,10 @@ interface VictoryScreenProps {
   isNewGhostPb?: boolean;
   /** Solo Royale levels: where you finished against the three rival runners. */
   rivalStandings?: { name: string; timeMs: number; isPlayer?: boolean }[];
+  /** Relics active in this run (0 when the level has no relic rule). */
+  relicTotal?: number;
+  /** How many active relics were collected during this run. */
+  relicCollected?: number;
   campaignStats: CampaignStats;
   roomCode?: string;
   unlockedNextMazeName?: string;
@@ -117,6 +122,8 @@ export function VictoryScreen({
   actionError = null,
   isNewGhostPb = false,
   rivalStandings,
+  relicTotal = 0,
+  relicCollected = 0,
   campaignStats,
   roomCode,
   unlockedNextMazeName,
@@ -130,6 +137,8 @@ export function VictoryScreen({
 }: VictoryScreenProps) {
   const medal = propMedal ?? evaluateMedal(elapsedMs, maze.parTimesMs);
   const medalStyle = MEDAL_STYLES[medal];
+  const earnedStars = starCountForRun(elapsedMs, maze.parTimesMs, relicTotal, relicCollected);
+  const maxStars = maxStarsForMaze(relicTotal);
   const [showResultCard, setShowResultCard] = useState(false);
   const [inviteStatus, setInviteStatus] = useState<'idle' | 'shared' | 'copied' | 'failed'>('idle');
 
@@ -208,10 +217,34 @@ export function VictoryScreen({
                   </div>
                 )}
                 {maze.parTimesMs && (
-                  <div className="font-mono-tabular text-[9px] leading-tight text-[#9ca3af]">
-                    Gold {formatStopwatch(maze.parTimesMs.gold)} · Silver{' '}
-                    {formatStopwatch(maze.parTimesMs.silver)}
-                  </div>
+                  <>
+                    <div className="font-mono-tabular text-[9px] leading-tight text-[#9ca3af]">
+                      Gold {formatStopwatch(maze.parTimesMs.gold)} · Silver{' '}
+                      {formatStopwatch(maze.parTimesMs.silver)}
+                    </div>
+                    {earnedStars > 0 && (
+                      <div
+                        className="mt-1 flex items-center gap-0.5"
+                        aria-label={`${earnedStars} of ${maxStars} stars earned`}
+                        title={`${earnedStars} of ${maxStars} stars earned`}
+                      >
+                        {Array.from({ length: maxStars }, (_, i) => i + 1).map((n) => (
+                          <Star
+                            key={n}
+                            className={`h-3.5 w-3.5 ${
+                              n <= earnedStars
+                                ? 'fill-[#f4c55b] text-[#f4c55b]'
+                                : 'text-[#4b5563]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        ))}
+                        <span className="ml-1 text-[9px] font-semibold text-[#f4c55b]">
+                          {earnedStars}/{maxStars} Stars
+                        </span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
               <div className="min-w-0">

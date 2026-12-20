@@ -8,6 +8,7 @@ import type {
   MatchWorldState,
   MazeRuleConfig,
   ProceduralMazeParams,
+  PlayerReportReceipt,
   QuickCalloutEvent,
   QuickCalloutId,
   ServerToClientEvents,
@@ -262,6 +263,7 @@ export class NetworkClient {
     proceduralParams?: ProceduralMazeParams,
     rules?: Partial<MazeRuleConfig>,
     characterId?: string,
+    profileId?: string,
   ): Promise<ActionAck<MatchRoomSnapshot>> {
     const clientSessionId = getClientSessionId();
     return this.emitWithTimeout((done) => {
@@ -275,6 +277,7 @@ export class NetworkClient {
           proceduralParams,
           rules,
           clientSessionId,
+          profileId,
         },
         (res) => {
           if (res?.ok && res.data?.roomCode) this.saveRoom(res.data.roomCode);
@@ -289,16 +292,30 @@ export class NetworkClient {
     displayName: string,
     colorIndex?: number,
     characterId?: string,
+    profileId?: string,
   ): Promise<ActionAck<MatchRoomSnapshot>> {
     const clientSessionId = getClientSessionId();
     return this.emitWithTimeout((done) => {
       this.socket?.emit(
         'lobby:joinPrivate',
-        { roomCode, displayName, colorIndex, characterId, clientSessionId },
+        { roomCode, displayName, colorIndex, characterId, clientSessionId, profileId },
         (res) => {
           if (res?.ok && res.data?.roomCode) this.saveRoom(res.data.roomCode);
           done(res ?? { ok: false, error: 'No server response.' });
         },
+      );
+    });
+  }
+
+  reportPlayer(
+    targetPlayerId: string,
+    reason?: string,
+  ): Promise<ActionAck<PlayerReportReceipt>> {
+    return this.emitWithTimeout<PlayerReportReceipt>((done) => {
+      this.socket?.emit(
+        'moderation:reportPlayer',
+        { targetPlayerId, reason },
+        (res) => done(res ?? { ok: false, error: 'No server response.' }),
       );
     });
   }

@@ -33,8 +33,8 @@ No ads, no purchases, no accounts and no paywalls. Progress stays on your device
 Built for landscape phones, tablets and desktop. Respectful play is required — see the Safety Rules in Settings.`;
 export const COPYRIGHT_YEAR = 2026;
 /** Bump this when the legal text changes in a way players must agree to again. */
-export const TERMS_VERSION = '2026-12-08';
-export const LAST_UPDATED = 'December 12, 2026';
+export const TERMS_VERSION = '2026-12-18';
+export const LAST_UPDATED = 'December 18, 2026';
 
 export const SAFETY_RULES: readonly string[] = [
   'Be respectful to every player.',
@@ -104,7 +104,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
       {
         heading: '4. Online play',
         paragraphs: [
-          'Online play happens in private squad rooms that you share with friends using a room code. Whoever shares a room code is responsible for who they invite. The Developer may block, limit or remove access for anyone who breaks these terms or puts other players at risk.',
+          'Online play happens in private squad rooms that you share with friends using a room code. Whoever shares a room code is responsible for who they invite. The Developer may review player reports, and may block, limit or remove access for anyone who breaks these terms or puts other players at risk. Because the Game has no accounts, room controls (kicking, muting and blocking) apply locally or for the current room; reports are kept only for a limited period so the Developer can review them.',
         ],
       },
       {
@@ -154,7 +154,8 @@ export const LEGAL_DOCS: LegalDoc[] = [
           'These are saved only in your own browser or app storage, and are not sent to the Developer:',
         ],
         bullets: [
-          'your explorer name, colour and a random local player ID;',
+          'your explorer name, colour, character and a random local player ID (the ID is sent when you enter a room so blocks can follow that player, and is attached to reports);',
+          'your blocked players list;',
           'your settings, control layout, campaign progress and best times;',
           'your best-run "ghost" recordings;',
           'your agreement to these terms and the age group you chose.',
@@ -166,10 +167,18 @@ export const LEGAL_DOCS: LegalDoc[] = [
           'Only when you create or join a private squad room, the Game sends the following to the multiplayer server, which runs on Cloudflare:',
         ],
         bullets: [
-          'your explorer name and colour;',
-          'your position and movement in the maze, and game actions such as pings, flares and quick callouts;',
+          'your explorer name, colour, character and random local player ID;',
+          'your position and movement in the maze, and game actions such as pings, flares, emotes and quick callouts;',
           'text chat messages and the room code;',
-          'connection details (such as network addresses) needed to set up voice chat between players.',
+          'connection details (such as network addresses) needed to set up voice chat between players;',
+          'a player report, only when you choose to send one.',
+        ],
+      },
+      {
+        heading: 'Reports and moderation',
+        paragraphs: [
+          'If you use the Report button, the Game sends the report to the multiplayer server so the Developer can review it. A report contains the room code, match identifier, your explorer name and random local player ID, the reported player\'s explorer name and random local player ID (if available), the time, and the optional text you typed. It does not automatically include chat history, voice audio or your network address. Please do not write personal details about yourself or anyone else in a report.',
+          'Reports are stored in Cloudflare Durable Object storage, separate from live match memory. They are kept for up to 30 days so they can be reviewed, then deleted. The queue is capped at 200 reports; if it is full, the oldest report is removed first. The Developer uses reports only to review safety and rule-breaking concerns. You can also copy the report text and send it through the Contact page instead of using the in-game report.',
         ],
       },
       {
@@ -181,7 +190,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
       {
         heading: 'How long it is kept',
         paragraphs: [
-          'Match information, chat and positions are held in the server\'s memory only while a room is active. They are not stored in a database or kept as a history. Chat messages are not saved. Information on your own device stays until you clear your browser data or uninstall the app.',
+          'Match information, chat, callouts and positions are held in the server\'s memory only while a room is active. They are not stored in a database or kept as a history. Player reports are the exception: when you send one it is stored for up to 30 days, as described above. Your block list and blocked player names stay on your own device until you unblock them or clear your browser data or uninstall the app. Information on your own device stays until you clear your browser data or uninstall the app.',
         ],
       },
       {
@@ -200,8 +209,9 @@ export const LEGAL_DOCS: LegalDoc[] = [
         heading: 'Your choices',
         bullets: [
           'You can clear the Game\'s data at any time by clearing your browser data or uninstalling the app.',
-          'You can leave a room, mute players, or switch voice and chat off whenever you like.',
-          'Because there are no accounts, the Developer holds no personal profile about you to delete. If you have a privacy question or request, use the Contact page.',
+          'You can leave a room, mute players, block players (saved on your device across rooms) or switch voice and chat off whenever you like.',
+          'You can unblock players in Settings > Blocked players. To ask about or remove a report you sent, contact the Developer with the report reference shown after sending (reports are deleted automatically after 30 days).',
+          'Because there are no accounts, the Developer holds no personal profile about you to delete beyond reports you chose to send and technical logs kept by Cloudflare. If you have a privacy question or request, use the Contact page.',
         ],
       },
       {
@@ -225,7 +235,8 @@ export const LEGAL_DOCS: LegalDoc[] = [
         bullets: [
           'There is no public matchmaking. You only meet players you invite with a room code.',
           'You can mute any player, turn your microphone off, and switch the speaker off at any time.',
-          "You can hide a player's text chat locally; that choice lasts for the current room session.",
+          "You can hide a player's text chat locally for the current room session, or block them so their chat, quick callouts, emotes and voice stay hidden on this device in future rooms too.",
+          'Blocked players are saved only on your device and can be removed in Settings > Blocked players.',
           'You can leave a room at any moment from the menu.',
           'Players under 13 have all online features switched off.',
         ],
@@ -241,8 +252,9 @@ export const LEGAL_DOCS: LegalDoc[] = [
       {
         heading: 'Reporting a problem',
         paragraphs: [
-          'The squad panel has a Report button. It opens a pre-filled report with the room code, the explorer name and the time, which you copy and send to the Developer through the Contact page. Reports are not sent to or stored by the Game automatically.',
-          'If someone breaks the rules you can also leave the room and mute them. Never share your own personal details while handling a report.',
+          'The squad panel has Report and Block buttons to use when someone breaks the rules. Report opens a short box where you can describe what happened (optional) and sends the report to the Developer for review; the report includes the room code, match, explorer names and local player IDs, time and your text. Reports are stored for up to 30 days and then deleted, with the queue capped at 200 reports.',
+          'You can also open the Contact page and copy the report text if you prefer to contact the Developer directly. If sending fails, copy the report or use the Contact page. Block hides that player\'s chat, callouts, emotes and voice on your device and is remembered across rooms; you can unblock them in Settings.',
+          'Never share your own personal details while handling a report, and leave the room if you feel unsafe.',
         ],
       },
       {

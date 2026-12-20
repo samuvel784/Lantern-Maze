@@ -14,6 +14,19 @@ import {
   loadSettings,
   type PlayerSettings,
 } from './SettingsStorage.ts';
+import {
+  WEEKLY_STORAGE_KEY,
+  loadWeeklyChallenge,
+  sanitizeWeeklyChallenge,
+  type WeeklyChallengeRecord,
+} from './ChallengeStorage.ts';
+import {
+  STAR_STORAGE_KEY,
+  loadStars,
+  sanitizeStarMap,
+  type StarMap,
+} from './StarStorage.ts';
+import { computeUnlocks, sanitizeEquippedLanternColor } from './UnlockStorage.ts';
 
 export const BACKUP_FORMAT = 'lantern-maze-backup';
 export const BACKUP_VERSION = 1;
@@ -27,12 +40,21 @@ export interface ProgressBackup {
   profile: LocalProfile;
   campaign: CampaignProgress;
   settings: PlayerSettings;
+  /** Optional on older v1 files; when missing the caller keeps local stars. */
+  stars?: StarMap;
+  /** Optional on older v1 files; weekly streak/best used by weekly badges. */
+  weeklyChallenge?: WeeklyChallengeRecord;
 }
 
 export interface RestoredProgress {
   profile: LocalProfile;
   campaign: CampaignProgress;
   settings: PlayerSettings;
+  stars: StarMap;
+  /** False for older v1 backups without a star map, so the caller keeps local stars. */
+  hadStars: boolean;
+  /** Absent on older backups so restoring one does not wipe a local streak. */
+  weeklyChallenge?: WeeklyChallengeRecord;
 }
 
 function createMemoryStorage(): StorageLike {
@@ -52,6 +74,8 @@ export function createBackup(
   profile: LocalProfile,
   campaign: CampaignProgress,
   settings: PlayerSettings,
+  stars?: StarMap,
+  weeklyChallenge: WeeklyChallengeRecord = loadWeeklyChallenge(),
 ): ProgressBackup {
   return {
     format: BACKUP_FORMAT,
@@ -60,6 +84,8 @@ export function createBackup(
     profile,
     campaign,
     settings,
+    stars: sanitizeStarMap(stars ?? {}),
+    weeklyChallenge: sanitizeWeeklyChallenge(weeklyChallenge),
   };
 }
 
@@ -148,10 +174,38 @@ export function restoreBackup(backup: ProgressBackup): RestoredProgress {
   memory.setItem(PROFILE_STORAGE_KEY, JSON.stringify(backup.profile));
   memory.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify(backup.campaign));
   memory.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(backup.settings));
+  const hasStars = backup.stars !== undefined;
+  if (hasStars) {
+    memory.setItem(STAR_STORAGE_KEY, JSON.stringify(backup.stars));
+  }
+  const hasWeekly = backup.weeklyChallenge !== undefined;
+  if (hasWeekly) {
+    memory.setItem(WEEKLY_STORAGE_KEY, JSON.stringify(backup.weeklyChallenge));
+  }
+
+  const profile = loadProfile(memory);
+  const campaign = loadCampaignProgress(memory);
+  const stars = loadStars(memory);
+  const weeklyChallenge = hasWeekly ? loadWeeklyChallenge(memory) : undefined;
+  const restoredSettings = loadSettings(memory);
+  // A backup can come from a profile that earned a tint this profile has not:
+  // clamp the equipped tint against the badges the restored progress unlocks.
+  const badges = computeUnlocks({
+    profile,
+    campaign,
+    weeklyStreak: weeklyChallenge?.streak ?? 0,
+  });
+  const settings: PlayerSettings = {
+    ...restoredSettings,
+    lanternColor: sanitizeEquippedLanternColor(restoredSettings.lanternColor, badges),
+  };
   return {
-    profile: loadProfile(memory),
-    campaign: loadCampaignProgress(memory),
-    settings: loadSettings(memory),
+    profile,
+    campaign,
+    settings,
+    stars,
+    hadStars: hasStars,
+    ...(weeklyChallenge ? { weeklyChallenge } : {}),
   };
 }
 

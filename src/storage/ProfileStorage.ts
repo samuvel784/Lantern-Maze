@@ -1,4 +1,4 @@
-import { MAZES, getMazeById } from '../../shared/mazeData/index.ts';
+import { CATALOG_MAZES, getMazeById } from '../../shared/mazeData/index.ts';
 import { sanitizeDisplayName } from '../../shared/validation.ts';
 
 import { DEFAULT_CHARACTER_ID, sanitizeCharacterId, type CharacterId } from '../../shared/characters.ts';
@@ -79,7 +79,7 @@ export function loadProfile(
     }
 
     const nameCheck = sanitizeDisplayName(parsed.displayName ?? defaultName);
-    const validIds = new Set(MAZES.map((m) => m.id));
+    const validIds = new Set(CATALOG_MAZES.map((m) => m.id));
 
     const mapsCompleted = Array.isArray(parsed.mapsCompleted)
       ? Array.from(

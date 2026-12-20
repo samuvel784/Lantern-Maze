@@ -112,6 +112,8 @@ export interface BriefingContext {
   /** Rules in force (story level rules, or the room's rules). */
   rules: { ghost: boolean; marble: boolean; royale: boolean };
   hasBestRun?: boolean;
+  /** Touch devices get tap-based tips instead of keyboard shortcuts. */
+  touch?: boolean;
 }
 
 export interface StartBoardText {
@@ -168,18 +170,16 @@ export function buildMazeBriefing(maze: MazeDefinition, ctx: BriefingContext): M
   let goal: string;
   if (ctx.rules.marble && objective === 'core_run') {
     goal =
-      'Find the marble hidden somewhere in this maze, then find your way out. The great castle gate stays sealed until you hold the marble.';
+      'Find the hidden marble, then reach the exit gate. The gate stays sealed until you hold it.';
   } else if (ctx.rules.marble) {
-    goal = `Find the ${marbleCount} glowing marbles hidden in this maze, then find your way out. The great castle gate stays sealed until you hold them all.`;
+    goal = `Find the ${marbleCount} glowing marbles, then reach the exit gate. The gate stays sealed until you have them all.`;
   } else if (objective === 'center_out') {
-    goal =
-      'You begin in the middle of the maze. Find your way out through the great castle gate. Nobody tells you where it is.';
+    goal = 'You start in the middle of the maze. Find the exit gate and escape.';
   } else {
-    goal =
-      'Find your way from where you begin to the far side of the maze, and out through the great castle gate. Nobody tells you where it is. Explore, and remember your turns.';
+    goal = 'Find the exit gate on the far side of the maze. Explore, and remember your turns.';
   }
   if (ctx.rules.marble && objective === 'center_out') {
-    goal = `You begin in the middle of the maze. Find the ${marbleCount} glowing marbles, then find your way out through the great castle gate.`;
+    goal = `You start in the middle of the maze. Find the ${marbleCount} glowing marbles, then reach the exit gate.`;
   }
 
   const features: MazeBriefingFeature[] = [];
@@ -217,12 +217,19 @@ export function buildMazeBriefing(maze: MazeDefinition, ctx: BriefingContext): M
     });
   }
 
-  const tips = [
-    'Press Q to drop a flare and mark paths you have already tried.',
-    ctx.mode === 'squad'
-      ? 'Press V to ping a spot for your teammates, and C for quick callouts.'
-      : 'Press G to cycle your lantern light, and R to run.',
-  ];
+  const tips = ctx.touch
+    ? [
+        'Tap Flare to mark paths you have already tried.',
+        ctx.mode === 'squad'
+          ? 'Tap Ping to mark a spot for teammates, and Callouts for quick messages.'
+          : 'Tap the lantern button to switch light, and use the joystick to run.',
+      ]
+    : [
+        'Press Q to drop a flare and mark paths you have already tried.',
+        ctx.mode === 'squad'
+          ? 'Press V to ping a spot for your teammates, and C for quick callouts.'
+          : 'Press G to cycle your lantern light, and R to run.',
+      ];
 
   const story = maze.story;
   return {

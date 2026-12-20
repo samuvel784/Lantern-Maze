@@ -29,7 +29,7 @@ export function RoyaleBanner({ players, deadlineAt }: RoyaleBannerProps) {
   const urgent = secondsLeft !== null && secondsLeft <= 10;
 
   return (
-    <div className="royale-banner-in pointer-events-none absolute left-1/2 top-2 z-30 flex -translate-x-1/2 flex-col items-center gap-1">
+    <div className="royale-banner-in pointer-events-none relative z-30 flex flex-col items-center gap-1">
       <div
         className={`flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold tracking-wide shadow-lg backdrop-blur ${
           urgent

@@ -9,6 +9,29 @@ const rootDir = import.meta.dirname;
 const packageJson = JSON.parse(
   fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8'),
 ) as {version: string};
+
+/**
+ * Document-level copy of the policy served by public/_headers. Capacitor's
+ * packaged-asset server does not send the Worker's HTTP headers, so the
+ * Android WebView needs the policy in index.html too. Keep both lists in sync;
+ * `frame-ancestors` is omitted because meta CSP ignores it. The Worker origins
+ * are explicit because the Android app runs from https://localhost.
+ */
+const APP_CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "form-action 'self'",
+  "script-src 'self' https://static.cloudflareinsights.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "media-src 'self' blob:",
+  "connect-src 'self' https://cloudflareinsights.com https://play.lantern-maze.workers.dev wss://play.lantern-maze.workers.dev",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+].join('; ');
+
 // Unique per build so every deploy can be detected even when the commit is the same.
 const buildId =
   process.env.BUILD_ID ||
@@ -108,6 +131,18 @@ export default defineConfig(() => {
               2,
             ),
           });
+        },
+      },
+      // Adds the CSP to the built HTML as well (see APP_CSP): the Android
+      // WebView never receives public/_headers, which only the Worker serves.
+      {
+        name: 'inject-app-csp-meta',
+        apply: 'build',
+        transformIndexHtml(html: string) {
+          return html.replace(
+            '<meta charset="UTF-8" />',
+            `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${APP_CSP}" />`,
+          );
         },
       },
       // The Cloudflare Web Analytics beacon rejects localhost origins (CORS),

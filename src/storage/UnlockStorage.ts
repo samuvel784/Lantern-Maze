@@ -1,4 +1,9 @@
 import { MAZES } from '../../shared/mazeData/index.ts';
+import {
+  LANTERN_COLOR_PRESETS,
+  sanitizeLanternColor,
+  type LanternColorId,
+} from './SettingsStorage.ts';
 import type { CampaignProgress } from './CampaignStorage.ts';
 import { loadWeeklyChallenge } from './ChallengeStorage.ts';
 import type { LocalProfile } from './ProfileStorage.ts';
@@ -112,4 +117,42 @@ export function getTopBadge(badges: UnlockBadge[]): UnlockBadge | null {
     if (badge.unlocked) top = badge;
   }
   return top;
+}
+
+/** Standard lantern tints plus earned tints whose badge is unlocked. */
+export function getUnlockedLanternColors(badges: readonly UnlockBadge[]): LanternColorId[] {
+  const unlockedIds = new Set(badges.filter((badge) => badge.unlocked).map((badge) => badge.id));
+  return LANTERN_COLOR_PRESETS.filter(
+    (preset) => !preset.unlockBadgeId || unlockedIds.has(preset.unlockBadgeId),
+  ).map((preset) => preset.id);
+}
+
+export function isLanternColorUnlocked(
+  color: LanternColorId,
+  badges: readonly UnlockBadge[],
+): boolean {
+  const preset = LANTERN_COLOR_PRESETS.find((candidate) => candidate.id === color);
+  if (!preset?.unlockBadgeId) return true;
+  return badges.some((badge) => badge.id === preset.unlockBadgeId && badge.unlocked);
+}
+
+/** Description of the badge that unlocks a tint, or null when already unlocked. */
+export function getLanternColorRequirement(
+  color: LanternColorId,
+  badges: readonly UnlockBadge[],
+): string | null {
+  const preset = LANTERN_COLOR_PRESETS.find((candidate) => candidate.id === color);
+  if (!preset?.unlockBadgeId) return null;
+  const badge = badges.find((candidate) => candidate.id === preset.unlockBadgeId);
+  if (!badge || badge.unlocked) return null;
+  return badge.description;
+}
+
+/** Visible default when a saved/restored tint is still locked for this profile. */
+export function sanitizeEquippedLanternColor(
+  color: unknown,
+  badges: readonly UnlockBadge[],
+): LanternColorId {
+  const safe = sanitizeLanternColor(color);
+  return isLanternColorUnlocked(safe, badges) ? safe : 'warm';
 }

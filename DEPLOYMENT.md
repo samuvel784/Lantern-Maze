@@ -32,6 +32,7 @@ npm run cf:dev       # optional: run the real Cloudflare Worker locally on :8787
 npm run test:worker  # optional: end-to-end test against the local Worker
 npm run perf         # optional: headless render benchmark (needs `npm run dev`)
 npm run smoke:csp    # optional: verify CSP headers, WebGL canvas and WebSocket on a built app
+npm run smoke:phase4 # optional (after `npm run build`): verify Phase 4 settings/handbook/atlas/Heritage/Tamil pause and refresh docs/screenshots
 ```
 
 ## Security headers
@@ -41,7 +42,9 @@ Cloudflare Pages/Workers serves `public/_headers` with `dist/`, which sets `X-Co
 beacon, same-origin WebSocket connections, and self/data/blob images and media; styles allow inline
 because React positions HUD elements with style attributes. The lobby/victory music track lives at
 `public/audio/the-perimeter-breach.mp3` and is served same-origin under the existing `media-src 'self' blob:`
-rule, so keep that file in `public/audio/` when rebuilding. If you self-host with `server.ts --prod`,
+rule, so keep that file in `public/audio/` when rebuilding. The production HTML also embeds the
+same policy as a meta tag (`APP_CSP` in `vite.config.ts`) because the Capacitor Android asset
+server does not apply `_headers`; keep both lists in sync. If you self-host with `server.ts --prod`,
 the same headers are applied there. After a deploy, confirm with `npm run smoke:csp` (or `curl -I
 https://your-domain/` and look for `content-security-policy`). `/favicon.ico` and `/robots.txt` are
 answered directly by the Worker so browsers and crawlers never fall through to the SPA shell.
@@ -64,7 +67,20 @@ the game then shows a notice and text chat plus quick callouts keep working. No 
 Both render directly from the URL (and the Worker's SPA fallback serves them). Details for the Play Console forms are in `PLAY_STORE_NOTES.md`.
 
 ## Android app (free)
-1. Open https://www.pwabuilder.com, enter your Worker address, choose Package for Android.
-2. Keep orientation landscape (already set in the web manifest) and download the signed package and key.
-3. Put the package name and SHA-256 fingerprint into `public/.well-known/assetlinks.json`, run `npm run deploy`, then upload the AAB in Play Console.
-Keep the signing key safe: you cannot update the app without it.
+The repository contains a Capacitor 9 Android wrapper in `android/`: the same shared source and
+the same packaged `dist/` assets, with no development server URL. Setup, synchronization,
+Android Studio import, APK/AAB generation and signing are documented in
+`ANDROID_STUDIO_SETUP.md`. The Android release build reads signing credentials from the
+gitignored `android/keystore.properties`; never commit the keystore or passwords. A TWA/Bubblewrap
+build remains a valid alternative; the comparison table and Play Console answers stay in
+`PLAY_STORE_NOTES.md`.
+
+The Android app connects to the deployed Worker from the `https://localhost` origin, so keep
+`EXTRA_ALLOWED_ORIGINS = "https://localhost"` in `wrangler.toml` when deploying. The app is also
+still an installable PWA (landscape, fullscreen, service worker).
+
+`public/.well-known/assetlinks.json` now contains the permanent package name
+`com.vurka.lanternmaze` and the current release upload-key SHA-256 (only needed for Android App
+Links, not for the app to run). If Play App Signing re-signs the app, update it with the Play
+app-signing certificate SHA-256 from Play Console and redeploy. Back up the signing key offline:
+you cannot update the app without it (or a Play App Signing reset).

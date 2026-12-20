@@ -2,6 +2,10 @@ import type { MiniIO, MiniSocket } from '../runtime/MiniIO.ts';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types.ts';
 import { MatchManager } from '../matches/MatchManager.ts';
 import {
+  InMemoryReportStorage,
+  ReportService,
+} from '../moderation/ReportStore.ts';
+import {
   SlidingWindowRateLimiter,
   sanitizeIceCandidate,
   sanitizeSessionDescription,
@@ -11,7 +15,11 @@ import { isEmoteKind } from '../../shared/characters.ts';
 type TypedIO = MiniIO<ClientToServerEvents, ServerToClientEvents>;
 type TypedSocket = MiniSocket<ClientToServerEvents, ServerToClientEvents>;
 
-export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager): void {
+export function registerSocketHandlers(
+  io: TypedIO,
+  matchManager: MatchManager,
+  reportService: ReportService = new ReportService(new InMemoryReportStorage()),
+): void {
   const chatLimiter = new SlidingWindowRateLimiter(6, 5000);
   const calloutLimiter = new SlidingWindowRateLimiter(6, 5000);
   const emoteLimiter = new SlidingWindowRateLimiter(4, 6000);
@@ -19,6 +27,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
   const moveLimiter = new SlidingWindowRateLimiter(60, 1000);
   const signalLimiter = new SlidingWindowRateLimiter(80, 5000);
   const voiceLimiter = new SlidingWindowRateLimiter(4, 1000);
+  const reportLimiter = new SlidingWindowRateLimiter(4, 60_000);
 
   // Abuse limits are keyed by client address, not by socket id: a reconnect
   // gets a fresh socket id and must not reset the budget.
@@ -120,6 +129,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         payload.characterId,
         payload.clientSessionId,
         socket.ip,
+        payload.profileId,
       );
       if (res.ok && res.data) {
         socket.join(res.data.matchId);
@@ -157,6 +167,7 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         payload.colorIndex,
         payload.characterId,
         payload.clientSessionId,
+        payload.profileId,
       );
       if (res.ok) {
         clearJoinFailures(socket.ip);
@@ -490,6 +501,42 @@ export function registerSocketHandlers(io: TypedIO, matchManager: MatchManager):
         io.to(res.data.matchId).emit('match:callout', res.data);
       }
       ack?.(res);
+    });
+
+    socket.on('moderation:reportPlayer', (payload, ack) => {
+      if (!reportLimiter.allow(rateKey(socket))) {
+        ack?.({
+          ok: false,
+          error: 'Too many reports. Please wait a minute before reporting again.',
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
+      if (!payload || typeof payload !== 'object' || typeof payload.targetPlayerId !== 'string') {
+        ack?.({ ok: false, error: 'Invalid report request.', code: 'BAD_PAYLOAD' });
+        return;
+      }
+      const context = matchManager.getReportContext(socket.id, payload.targetPlayerId);
+      if (!context.ok || !context.data) {
+        ack?.({ ok: false, error: context.error, code: context.code });
+        return;
+      }
+      void reportService
+        .createReport({
+          matchId: context.data.matchId,
+          roomCode: context.data.roomCode,
+          reason: payload.reason,
+          reporter: context.data.reporter,
+          target: context.data.target,
+        })
+        .then((res) => ack?.(res))
+        .catch(() => {
+          ack?.({
+            ok: false,
+            error: 'Could not save the report right now. Please try again or use the contact page.',
+            code: 'REPORT_FAILED',
+          });
+        });
     });
 
     socket.on('webrtc:offer', (payload) => {

@@ -8,8 +8,10 @@ export interface PlayerReportInput {
 }
 
 /**
- * Builds the copyable player report. Nothing is sent or stored by the game:
- * the player copies this text and sends it to the developer themselves.
+ * Builds a copyable version of a player report. The in-game Report button sends
+ * the report to the server; this text is the fallback for contacting the
+ * developer directly (for example when offline or when the player prefers not
+ * to use the in-game report).
  */
 export function buildPlayerReport(input: PlayerReportInput): string {
   const name =
@@ -35,7 +37,7 @@ export function buildPlayerReport(input: PlayerReportInput): string {
     `Time (UTC): ${stamp}`,
     `Reason: ${reason}`,
     '',
-    'Reports are not stored by the game. Send this to the developer:',
+    'In-game reports are stored for up to 30 days. If you send this copy instead, contact the developer:',
     CONTACT_URL,
   ].join('\n');
 }

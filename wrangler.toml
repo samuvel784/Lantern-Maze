@@ -10,7 +10,7 @@ compatibility_date = "2025-09-01"
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/ws", "/health", "/favicon.ico", "/robots.txt"]
+run_worker_first = ["/ws", "/health", "/moderation/*", "/favicon.ico", "/robots.txt"]
 
 [[durable_objects.bindings]]
 name = "GAME_HUB"
@@ -23,7 +23,9 @@ new_sqlite_classes = ["GameHub"]
 
 [vars]
 # Same-origin connections (your own site) are always allowed. Only add other sites here, comma-separated.
-EXTRA_ALLOWED_ORIGINS = ""
+# The Capacitor Android app loads packaged assets from https://localhost, so its
+# WebSocket/multiplayer connection is cross-origin and must be allowed here.
+EXTRA_ALLOWED_ORIGINS = "https://localhost"
 # Safety caps so one noisy client or day cannot burn the free daily quota.
 MAX_CONNECTIONS = "80"
 # Per-IP concurrency and upgrade budget. 8 stays comfortable for households/CGNAT.

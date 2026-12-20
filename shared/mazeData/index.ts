@@ -31,6 +31,9 @@ import maze027 from './maze_027.json';
 import maze028 from './maze_028.json';
 import maze029 from './maze_029.json';
 import maze030 from './maze_030.json';
+import tamil001 from './tamil_001.json';
+import tamil002 from './tamil_002.json';
+import tamil003 from './tamil_003.json';
 
 const ALL_BASE_MAZES: MazeDefinition[] = [
   maze001 as MazeDefinition,
@@ -96,10 +99,31 @@ const ENRICHED_MAZES: MazeDefinition[] = RAW_MAZES.map((m) => enrichMazeMechanic
 
 export const MAZES: readonly MazeDefinition[] = ENRICHED_MAZES;
 
+/**
+ * Playable Tamil Heritage collection. Kept separate from the 30-level story
+ * campaign so existing campaign progress, unlocks and order never change.
+ * Layouts are handcrafted, temple-inspired mazes built from the same engine.
+ */
+const HERITAGE_BASE: MazeDefinition[] = [
+  tamil001 as MazeDefinition,
+  tamil002 as MazeDefinition,
+  tamil003 as MazeDefinition,
+];
+
+export const HERITAGE_MAZES: readonly MazeDefinition[] = HERITAGE_BASE.map((maze) =>
+  enrichMazeMechanics(maze),
+);
+
+/** Every handcrafted playable maze: 30 story levels plus the Heritage collection. */
+export const CATALOG_MAZES: readonly MazeDefinition[] = [...MAZES, ...HERITAGE_MAZES];
 
 export const MAZE_BY_ID: ReadonlyMap<string, MazeDefinition> = new Map(
-  ENRICHED_MAZES.map((m) => [m.id, m]),
+  CATALOG_MAZES.map((m) => [m.id, m]),
 );
+
+export function isHeritageMazeId(id: string): boolean {
+  return id.startsWith('tamil_');
+}
 
 export function getMazeById(id: string): MazeDefinition | undefined {
   return MAZE_BY_ID.get(id);
@@ -112,7 +136,7 @@ export function getNextCampaignMaze(currentMazeId: string): MazeDefinition | und
 }
 
 export function getMazeSummaries(): MazeSummary[] {
-  return MAZES.map((m) => ({
+  return CATALOG_MAZES.map((m) => ({
     id: m.id,
     order: m.order,
     name: m.name,

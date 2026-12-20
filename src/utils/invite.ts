@@ -1,7 +1,18 @@
 import { copyText } from './clipboard.ts';
+import { PUBLIC_GAME_ORIGIN, isNativeApp } from './platform.ts';
 
 /** Squad codes are exactly 6 uppercase letters/digits, matching the server. */
 const ROOM_CODE_RE = /^[A-Z0-9]{6}$/;
+
+/**
+ * Origin used for links shared out of the app. Inside the Android shell the
+ * page origin is https://localhost, which nobody else can open, so shared
+ * links always point at the deployed browser game.
+ */
+function shareOrigin(): string {
+  if (isNativeApp()) return PUBLIC_GAME_ORIGIN;
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
 
 export function normalizeRoomCode(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -35,7 +46,7 @@ export function clearInviteCodeFromUrl(): void {
 }
 
 export function buildInviteUrl(roomCode: string, origin?: string): string {
-  const base = origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  const base = origin ?? shareOrigin();
   return `${base}/?room=${encodeURIComponent(roomCode)}`;
 }
 
@@ -65,7 +76,7 @@ export async function shareInvite(
 export async function shareGameLink(
   text = 'Play Lantern Maze with me!',
 ): Promise<InviteShareResult> {
-  const url = typeof window !== 'undefined' ? `${window.location.origin}/` : '';
+  const url = `${shareOrigin()}/`;
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
       await navigator.share({ title: 'Lantern Maze', text, url });

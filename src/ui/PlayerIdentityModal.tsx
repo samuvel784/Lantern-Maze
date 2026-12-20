@@ -181,7 +181,7 @@ export function PlayerIdentityModal({
                     Mazes
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-lg font-bold text-[#4ad295]">
-                    {profile.mapsCompleted.length}/{MAZES.length}
+                    {profile.mapsCompleted.filter((id) => !id.startsWith('tamil_')).length}/{MAZES.length}
                   </div>
                 </div>
                 <div className="rounded-lg border border-white/10 bg-[#0d1016] p-2.5">

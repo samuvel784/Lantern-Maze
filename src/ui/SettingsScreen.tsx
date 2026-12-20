@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Ban,
   Copy,
   Cpu,
   Download,
+  Languages,
+  Lock,
   MessageSquare,
   Move,
   RotateCcw,
@@ -17,6 +20,7 @@ import { GRAPHICS_PRESETS } from '../game/GameConfig.ts';
 import {
   AUDIO_DEFAULT_VALUES,
   DEFAULT_SETTINGS,
+  LANTERN_COLOR_PRESETS,
   QUICK_CHAT_PHRASE_OPTIONS,
   SOUND_PRESETS,
   cloneDefaultHudLayout,
@@ -48,6 +52,7 @@ import {
 } from '../legal/legalContent.ts';
 import { LegalCenter, openContactPage } from './LegalCenter.tsx';
 import { enterLandscapeFullscreen, exitLandscapeFullscreen, isFullscreenActive } from '../utils/orientationLock.ts';
+import { isNativeApp } from '../utils/platform.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import {
   MAX_BACKUP_CHARS,
@@ -57,10 +62,23 @@ import {
   serializeBackup,
 } from '../storage/BackupStorage.ts';
 import type { LocalProfile } from '../storage/ProfileStorage.ts';
+import { blockedEntryKey, type BlockedPlayerEntry } from '../storage/BlockStorage.ts';
 import type { CampaignProgress } from '../storage/CampaignStorage.ts';
+import type { WeeklyChallengeRecord } from '../storage/ChallengeStorage.ts';
+import type { StarMap } from '../storage/StarStorage.ts';
+import {
+  getLanternColorRequirement,
+  isLanternColorUnlocked,
+  type UnlockBadge,
+} from '../storage/UnlockStorage.ts';
+import { HapticsController, isVibrationSupported } from '../utils/haptics.ts';
+import { isWakeLockSupported } from '../utils/wakeLock.ts';
+import { SUPPORTED_LANGUAGES, t, type Language } from '../i18n/index.ts';
 
 interface SettingsScreenProps {
   settings: PlayerSettings;
+  /** Whether a run is actively in progress (used for wake lock status). */
+  isPlaying?: boolean;
   onUpdate: (next: PlayerSettings) => void;
   onTestMasterVolume?: () => void;
   onOpenHudEditor?: () => void;
@@ -68,11 +86,20 @@ interface SettingsScreenProps {
   onClose: () => void;
   backupProfile?: LocalProfile;
   backupCampaign?: CampaignProgress;
+  backupStars?: StarMap;
+  unlockBadges?: readonly UnlockBadge[];
   onRestoreBackup?: (restored: {
     profile: LocalProfile;
     campaign: CampaignProgress;
     settings: PlayerSettings;
+    stars: StarMap;
+    hadStars: boolean;
+    weeklyChallenge?: WeeklyChallengeRecord;
   }) => void;
+  /** Players blocked on this device; their chat, callouts and voice are hidden. */
+  blockedPlayers?: BlockedPlayerEntry[];
+  onUnblockPlayer?: (key: string) => void;
+  onClearBlockedPlayers?: () => void;
 }
 
 const METER_BAR_COUNT = 12;
@@ -80,6 +107,7 @@ const METER_HEIGHT_PATTERN = [0.42, 0.58, 0.72, 0.88, 1.0, 0.86, 0.94, 0.78, 0.6
 
 export function SettingsScreen({
   settings,
+  isPlaying = false,
   onUpdate,
   onTestMasterVolume,
   onOpenHudEditor,
@@ -87,7 +115,12 @@ export function SettingsScreen({
   onClose,
   backupProfile,
   backupCampaign,
+  backupStars,
+  unlockBadges,
   onRestoreBackup,
+  blockedPlayers = [],
+  onUnblockPlayer,
+  onClearBlockedPlayers,
 }: SettingsScreenProps) {
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
   const [reportCopied, setReportCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -102,6 +135,9 @@ export function SettingsScreen({
   const [isPulsing, setIsPulsing] = useState(false);
   const [listeningMacroId, setListeningMacroId] = useState<string | null>(null);
   const [macroKeyWarning, setMacroKeyWarning] = useState<string | null>(null);
+  const [hapticStatus, setHapticStatus] = useState<string | null>(null);
+  const hapticsSupported = isVibrationSupported();
+  const wakeLockSupported = isWakeLockSupported();
   const pulseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -124,7 +160,7 @@ export function SettingsScreen({
     if (!backupProfile || !backupCampaign) {
       throw new Error('Your progress is not available to back up yet.');
     }
-    return createBackup(backupProfile, backupCampaign, settings);
+    return createBackup(backupProfile, backupCampaign, settings, backupStars);
   };
 
   const handleDownloadBackup = () => {
@@ -332,7 +368,7 @@ export function SettingsScreen({
     <div className="safe-area-hud absolute inset-0 z-40 flex items-center justify-center bg-[#090b10]/90 p-2 sm:p-4">
       <div className="flex max-h-full w-full max-w-2xl flex-col rounded-xl border border-[#d4a037]/30 bg-[#14171f] shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3 sm:px-6 sm:py-4">
-          <h2 className="font-display text-xl sm:text-2xl font-bold text-[#f2ece1]">Settings</h2>
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-[#f2ece1]">{t('settings.title')}</h2>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -622,7 +658,7 @@ export function SettingsScreen({
 
             <div>
               <div className="mb-1.5 text-xs text-[#c6c1b8]">
-                Lantern Beam When ON (G / HUD button toggles ON and OFF)
+                {settings.touchControls === 'mobile' ? 'Lantern Beam When ON (HUD button toggles ON and OFF)' : 'Lantern Beam When ON (G / HUD button toggles ON and OFF)'}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {(
@@ -649,7 +685,7 @@ export function SettingsScreen({
                 })}
               </div>
               <p className="mt-1.5 text-[11px] text-[#9ca3af]">
-                Every run starts with the lantern off. Press G (or the HUD light button) to switch it on with the beam chosen here.
+                {settings.touchControls === 'mobile' ? 'Every run starts with the lantern off. Tap the HUD light button to switch it on with the beam chosen here.' : 'Every run starts with the lantern off. Press G (or the HUD light button) to switch it on with the beam chosen here.'}
               </p>
             </div>
 
@@ -979,9 +1015,7 @@ export function SettingsScreen({
                 )}
               </div>
               <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2 sm:col-span-2">
-                <span className="text-xs text-[#c6c1b8]">
-                  F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look
-                </span>
+                <span className="text-xs text-[#c6c1b8]">{settings.touchControls === 'mobile' ? 'Use the Fullscreen button to toggle fullscreen.' : 'F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look'}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -996,16 +1030,153 @@ export function SettingsScreen({
             </div>
 
             <div className="rounded-xl border border-white/10 bg-[#0e1015] p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-medium text-[#f2ece1]">
-                    Install as a Device App
+              {!isNativeApp() && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-[#f2ece1]">
+                      Install as a Device App
+                    </div>
+                    <div className="text-[11px] text-[#9ca3af]">
+                      Install the game on your device to play fullscreen, like a normal app.
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[#9ca3af]">
-                    Install the game on your device to play fullscreen, like a normal app.
-                  </div>
+                  <PWAInstallButton variant="settings" />
                 </div>
-                <PWAInstallButton variant="settings" />
+              )}
+            </div>
+          </section>
+
+          {/* Accessibility, Haptics, Wake Lock & Language */}
+          <section className="space-y-4 border-t border-white/10 pt-5">
+            <div className="flex items-center gap-1.5">
+              <Languages className="h-3.5 w-3.5 text-[#d4a037]" />
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#d4a037]">
+                {t('settings.accessibility')}
+              </h3>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">{t('settings.language')}</div>
+              <div className="grid grid-cols-2 gap-2">
+                {SUPPORTED_LANGUAGES.map((lang) => {
+                  const active = settings.language === lang.id;
+                  return (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      lang={lang.id}
+                      aria-pressed={active}
+                      onClick={() => updateField('language', lang.id as Language)}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-[#d4a037] bg-[#d4a037]/20 text-[#f4c55b]'
+                          : 'border-white/10 bg-[#0e1015] text-[#c6c1b8] hover:border-white/25'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">{lang.nativeLabel}</span>
+                      <span className="block text-[10px] text-[#9ca3af]">{lang.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-[#9ca3af]">
+                {t('settings.languageNote')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <ToggleRow
+                  label={t('settings.haptics')}
+                  checked={settings.vibration}
+                  onChange={(v) => updateField('vibration', v)}
+                />
+                <p className="text-[10px] leading-relaxed text-[#9ca3af]">{t('settings.hapticsNote')}</p>
+                <button
+                  type="button"
+                  disabled={!hapticsSupported}
+                  onClick={() => {
+                    const sent = new HapticsController().trigger('success', true);
+                    setHapticStatus(sent ? null : t('settings.hapticsUnsupported'));
+                  }}
+                  className="rounded-md border border-[#d4a037]/45 bg-[#1a160d] px-2.5 py-1 text-[11px] font-semibold text-[#f4c55b] hover:bg-[#d4a037]/20 disabled:opacity-45"
+                >
+                  {t('settings.hapticsTest')}
+                </button>
+                {!hapticsSupported && (
+                  <p className="text-[10px] text-[#9ca3af]">{t('settings.hapticsUnsupported')}</p>
+                )}
+                {hapticStatus && (
+                  <p role="status" className="text-[10px] text-[#f7b08a]">{hapticStatus}</p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <ToggleRow
+                  label={t('settings.wakeLock')}
+                  checked={settings.keepScreenAwake}
+                  onChange={(v) => updateField('keepScreenAwake', v)}
+                />
+                <p className="text-[10px] leading-relaxed text-[#9ca3af]">{t('settings.wakeLockNote')}</p>
+                {wakeLockSupported ? (
+                  settings.keepScreenAwake &&
+                  isPlaying && (
+                    <p className="text-[10px] text-[#4ad295]">{t('settings.wakeLockActive')}</p>
+                  )
+                ) : (
+                  <p className="text-[10px] text-[#9ca3af]">{t('settings.wakeLockUnsupported')}</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-xs text-[#c6c1b8]">{t('settings.lanternTint')}</div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {LANTERN_COLOR_PRESETS.map((preset) => {
+                  const unlocked = !unlockBadges || isLanternColorUnlocked(preset.id, unlockBadges);
+                  const requirement = unlockBadges
+                    ? getLanternColorRequirement(preset.id, unlockBadges)
+                    : null;
+                  const active = settings.lanternColor === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!unlocked}
+                      aria-pressed={active}
+                      title={
+                        unlocked
+                          ? `${preset.label} (${preset.tone})`
+                          : t('settings.lanternLocked', { requirement: requirement ?? 'Earn the matching badge' })
+                      }
+                      onClick={() => updateField('lanternColor', preset.id)}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-[#d4a037] bg-[#2f2214] text-[#f4c55b]'
+                          : unlocked
+                            ? 'border-white/10 bg-[#0e1015] text-[#c6c1b8] hover:border-[#d4a037]/50'
+                            : 'cursor-not-allowed border-white/5 bg-[#0b0d11] text-[#786b58] opacity-55'
+                      }`}
+                    >
+                      <span
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-white/30"
+                        style={{ backgroundColor: preset.hex }}
+                      >
+                        {!unlocked && <Lock className="h-2.5 w-2.5 text-[#0e1014]" aria-hidden="true" />}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[11px] font-semibold">{preset.label}</span>
+                        <span className="block truncate text-[9px] text-[#9ca3af]">
+                          {unlocked
+                            ? preset.tone
+                            : t('settings.lanternLocked', {
+                                requirement: requirement ?? 'Earn the matching badge',
+                              })}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>
@@ -1019,8 +1190,8 @@ export function SettingsScreen({
               </h3>
             </div>
             <p className="text-xs text-[#9ca3af]">
-              Save your campaign progress, best times, profile and settings, then restore them on
-              any device.
+              Save your campaign progress, star ratings, best times, profile, settings and earned
+              badge-derived lantern tints, then restore them on any device.
             </p>
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -1090,6 +1261,62 @@ export function SettingsScreen({
               >
                 {backupStatus.text}
               </p>
+            )}
+          </section>
+
+          {/* Blocked players (stored on this device) */}
+          <section className="space-y-3 border-t border-white/10 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Ban className="h-3.5 w-3.5 text-[#d4a037]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#d4a037]">
+                  Blocked players
+                </h3>
+              </div>
+              {blockedPlayers.length > 0 && onClearBlockedPlayers && (
+                <button
+                  type="button"
+                  onClick={onClearBlockedPlayers}
+                  className="rounded-md border border-white/15 bg-[#14171f] px-2.5 py-1 text-[11px] font-medium text-[#c6c1b8] hover:border-[#d4a037]/50 hover:text-[#f4c55b]"
+                >
+                  Unblock all
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-[#9ca3af]">
+              Blocked players&apos; text chat, quick callouts, emotes and voice are hidden on this
+              device, including in future rooms. The list is saved only in this browser or app.
+            </p>
+            {blockedPlayers.length === 0 ? (
+              <p className="rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2 text-[11px] text-[#9ca3af]">
+                You have not blocked anyone. Use the block button next to a player in a squad room.
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {blockedPlayers.map((entry) => {
+                  const key = blockedEntryKey(entry);
+                  return (
+                    <li
+                      key={key}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0e1015] px-3 py-2"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-xs text-[#f2ece1]">
+                        {entry.displayName}
+                      </span>
+                      {onUnblockPlayer && (
+                        <button
+                          type="button"
+                          onClick={() => onUnblockPlayer(key)}
+                          aria-label={`Unblock ${entry.displayName}`}
+                          className="rounded-md border border-white/15 bg-[#14171f] px-2.5 py-1 text-[11px] font-medium text-[#c6c1b8] hover:border-[#d4a037]/50 hover:text-[#f4c55b]"
+                        >
+                          Unblock
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
 

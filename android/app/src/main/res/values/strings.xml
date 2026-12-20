@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lantern Maze</string>
+    <string name="title_activity_main">Lantern Maze</string>
+    <string name="package_name">com.vurka.lanternmaze</string>
+    <string name="custom_url_scheme">com.vurka.lanternmaze</string>
+</resources>

@@ -3,8 +3,11 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import { notifyServiceWorkerUpdate } from './utils/appUpdate.ts';
+import { isNativeApp } from './utils/platform.ts';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+// The Android app serves its assets from the packaged bundle, so the PWA
+// service worker is redundant there and can only risk stale-asset confusion.
+if (!isNativeApp() && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (import.meta.env.PROD) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     // When a new service worker activates and takes control of an already-open

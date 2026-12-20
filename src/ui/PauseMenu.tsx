@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { LogOut, Play, RotateCcw, Settings } from 'lucide-react';
+import { t } from '../i18n/index.ts';
 
 interface PauseMenuProps {
   isSolo: boolean;
@@ -22,29 +23,27 @@ export function PauseMenu({
     <div className="safe-area-hud absolute inset-0 z-30 flex items-center justify-center bg-[#090b10]/84 p-3 sm:p-4">
       <div className="w-full max-w-sm rounded-xl border border-[#d4a037]/30 bg-[#14171f] p-6 shadow-2xl">
         <h2 className="font-display mb-1 text-2xl font-bold text-[#f2ece1]">
-          Expedition Paused
+          {t('pause.title')}
         </h2>
         <p className="mb-5 text-xs text-[#9ca3af]">
-          {isSolo
-            ? 'Solo exploration and timer are paused.'
-            : 'Match continues in real time for your squad.'}
+          {isSolo ? t('pause.soloSub') : t('pause.squadSub')}
         </p>
 
         {confirmAction ? (
           <div className="space-y-3 rounded-xl border border-[#e86a28]/40 bg-[#1a1210] p-4">
             <h3 className="text-sm font-semibold text-[#f2ece1]">
               {confirmAction === 'restart'
-                ? 'Restart current level?'
+                ? t('pause.confirmRestart')
                 : isSolo
-                  ? 'Return to Lobby?'
-                  : 'Leave active Co-op match?'}
+                  ? t('pause.confirmLeaveSolo')
+                  : t('pause.confirmLeaveSquad')}
             </h3>
             <p className="text-xs leading-relaxed text-[#c6c1b8]">
               {confirmAction === 'restart'
-                ? 'Your current run timer will reset from the courtyard archway.'
+                ? t('pause.confirmRestartBody')
                 : isSolo
-                  ? 'Current maze progress for this run will be discarded.'
-                  : 'Your audio/voice connection will close cleanly; teammates continue uninterrupted.'}
+                  ? t('pause.confirmLeaveSoloBody')
+                  : t('pause.confirmLeaveSquadBody')}
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
@@ -52,7 +51,7 @@ export function PauseMenu({
                 onClick={() => setConfirmAction(null)}
                 className="flex-1 rounded-lg border border-white/15 bg-[#0e1015] px-3 py-2 text-xs font-medium text-[#f2ece1] hover:border-white/30"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -67,7 +66,7 @@ export function PauseMenu({
                 }}
                 className="flex-1 rounded-lg bg-[#e86a28] px-3 py-2 text-xs font-semibold text-[#0e1014] hover:bg-[#f27c3d]"
               >
-                {confirmAction === 'restart' ? 'Restart' : 'Confirm Leave'}
+                {confirmAction === 'restart' ? t('pause.restartBtn') : t('pause.confirmLeaveBtn')}
               </button>
             </div>
           </div>
@@ -79,7 +78,7 @@ export function PauseMenu({
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#d4a037] px-5 py-3 text-sm font-semibold text-[#0e1014] hover:bg-[#e2b046]"
             >
               <Play className="h-4 w-4" />
-              <span>Resume Exploration</span>
+              <span>{t('pause.resume')}</span>
             </button>
 
             {isSolo && onRestartSolo && (
@@ -89,7 +88,7 @@ export function PauseMenu({
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#0e1015] px-5 py-3 text-sm font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
               >
                 <RotateCcw className="h-4 w-4 text-[#d4a037]" />
-                <span>Restart Level</span>
+                <span>{t('pause.restart')}</span>
               </button>
             )}
 
@@ -99,7 +98,7 @@ export function PauseMenu({
               className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#0e1015] px-5 py-3 text-sm font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
             >
               <Settings className="h-4 w-4 text-[#d4a037]" />
-              <span>Settings</span>
+              <span>{t('pause.settings')}</span>
             </button>
 
             <button
@@ -108,7 +107,7 @@ export function PauseMenu({
               className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#e86a28]/40 bg-[#1a1210] px-5 py-3 text-sm font-medium text-[#f7b08a] hover:border-[#e86a28]"
             >
               <LogOut className="h-4 w-4" />
-              <span>{isSolo ? 'Return to Lobby' : 'Leave Match'}</span>
+              <span>{isSolo ? t('pause.leaveSolo') : t('pause.leaveSquad')}</span>
             </button>
           </div>
         )}

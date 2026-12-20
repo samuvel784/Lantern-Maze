@@ -3,8 +3,8 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "REPLACE_WITH_YOUR_ANDROID_PACKAGE_NAME",
-      "sha256_cert_fingerprints": ["REPLACE_WITH_SHA256_FINGERPRINT_FROM_PWABUILDER_OR_PLAY_CONSOLE"]
+      "package_name": "com.vurka.lanternmaze",
+      "sha256_cert_fingerprints": ["9A:40:C4:40:00:BD:7D:BB:46:57:97:64:4E:A5:2E:87:9B:8B:9F:17:30:1F:26:5E:4A:BB:BC:0C:EF:32:84:12"]
     }
   }
 ]

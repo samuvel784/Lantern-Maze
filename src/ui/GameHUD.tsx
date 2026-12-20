@@ -539,7 +539,7 @@ export function GameHUD({
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={toggleCalloutWheel}
-            aria-label="Open quick callout wheel (C)"
+            aria-label={touchActive ? 'Open quick callout wheel' : 'Open quick callout wheel (C)'}
             aria-expanded={calloutWheelOpen}
             className={`flex min-h-[40px] sm:min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               calloutWheelOpen
@@ -548,8 +548,10 @@ export function GameHUD({
             }`}
           >
             <Radio className="h-4 w-4 text-[#d4a037]" />
-            <span className="hidden sm:inline">Callouts (C)</span>
-            <span className="sm:hidden">Callout</span>
+            <span className={touchActive ? 'inline' : 'hidden sm:inline'}>
+              {touchActive ? 'Callout' : 'Callouts (C)'}
+            </span>
+            {!touchActive && <span className="sm:hidden">Callout</span>}
           </button>
 
           <button
@@ -563,8 +565,10 @@ export function GameHUD({
             className="flex min-h-[40px] sm:min-h-[44px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#0e1014]/88 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-xs font-medium text-[#f2ece1] hover:border-[#d4a037]/60 whitespace-nowrap shrink-0"
           >
             <MessageSquare className="h-4 w-4 text-[#d4a037]" />
-            <span className="hidden sm:inline">Team Chat (T)</span>
-            <span className="sm:hidden">Chat</span>
+            <span className={touchActive ? 'inline' : 'hidden sm:inline'}>
+              {touchActive ? 'Chat' : 'Team Chat (T)'}
+            </span>
+            {!touchActive && <span className="sm:hidden">Chat</span>}
             {messages.length > 0 && (
               <span className="font-mono-tabular text-[#d4a037]">· {messages.length}</span>
             )}
@@ -581,11 +585,12 @@ export function GameHUD({
       type="button"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={onDeployMarker}
-      title="Drop Flare / Wall Chalk Marker (Q)"
+      title={touchActive ? 'Drop Flare / Wall Chalk Marker' : 'Drop Flare / Wall Chalk Marker (Q)'}
+      aria-label={touchActive ? 'Drop Flare or Wall Chalk Marker' : 'Drop Flare or Wall Chalk Marker (Q)'}
       className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0e1014]/88 px-2.5 text-xs font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
     >
       <Flame className="h-3.5 w-3.5 text-[#fb923c]" />
-      <span className="hidden sm:inline">Flare (Q)</span>
+      <span className="hidden sm:inline">{touchActive ? 'Flare' : 'Flare (Q)'}</span>
       <span className="font-mono-tabular text-[11px] text-[#f4c55b]">
         {markerCharges}/{maxMarkerCharges}
       </span>
@@ -597,11 +602,12 @@ export function GameHUD({
       type="button"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={onSendPing}
-      title="Send 3D World Ping (V or Middle-Click)"
+      title={touchActive ? 'Send 3D World Ping' : 'Send 3D World Ping (V or Middle-Click)'}
+      aria-label={touchActive ? 'Send 3D World Ping' : 'Send 3D World Ping (V or Middle-Click)'}
       className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0e1014]/88 px-2.5 text-xs font-medium text-[#f2ece1] hover:border-[#d4a037]/60"
     >
       <Crosshair className="h-3.5 w-3.5 text-[#38bdf8]" />
-      <span className="hidden sm:inline">Ping (V)</span>
+      <span className="hidden sm:inline">{touchActive ? 'Ping' : 'Ping (V)'}</span>
     </button>
   );
 
@@ -748,53 +754,6 @@ export function GameHUD({
   return (
     <div className="safe-area-hud pointer-events-none absolute inset-0 z-20 flex flex-col justify-between select-none">
       {royale && !isSolo && <RoyaleBanner players={players} deadlineAt={royaleDeadlineAt} />}
-      {gateCountdown !== null && (
-        <>
-          <div
-            className="pointer-events-none absolute inset-x-0 top-0 z-40 flex justify-center px-3"
-            style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
-          >
-            <div className="flex items-center gap-2 rounded-lg border border-[#d4a037]/35 bg-[#0e1014]/82 px-2.5 py-1 shadow-lg backdrop-blur-[2px]">
-              <span
-                key={gateCountdown}
-                className="royale-pop font-display text-xl font-black leading-none text-[#f4c55b] drop-shadow-[0_0_10px_rgba(244,197,91,0.45)] sm:text-2xl"
-              >
-                {gateCountdown}
-              </span>
-              <span className="text-[9px] font-semibold uppercase leading-tight tracking-[0.2em] text-[#c6c1b8] sm:text-[10px]">
-                Gate opens in
-              </span>
-            </div>
-          </div>
-          {showCoachHints && coachHintVisible && (
-            <div
-              className="pointer-events-none absolute inset-x-0 z-40 flex justify-center px-3"
-              style={{ top: 'calc(max(0.5rem, env(safe-area-inset-top)) + 2.75rem)' }}
-            >
-            <div className="max-w-[min(92vw,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-2 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
-              {touchActive ? (
-                <>
-                  Roam the starting plaza now - the gate stays closed until 0. Use the
-                  joystick to move, drag the view to look, and the Jump button to hop. The
-                  run clock starts when you enter the maze.
-                </>
-              ) : (
-                <>
-                  Walk, run and jump around the starting plaza now - the gate stays closed
-                  until 0. <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move
-                  {' · '}<span className="font-semibold text-[#f4c55b]">Space</span> jump
-                  {' · '}<span className="font-semibold text-[#f4c55b]">R / Shift</span> run
-                  {' · '}Drag to look. The run clock starts when you enter the maze.
-                  <span className="mt-1 block text-[10px] text-[#b9b4a8] sm:text-[11px]">
-                    F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look
-                  </span>
-                </>
-              )}
-            </div>
-            </div>
-          )}
-        </>
-      )}
       {!isSolo && players.length > 1 && localMatchPlayer?.reachedExit && onToggleSpectate && (
         <div className="pointer-events-auto absolute right-2 top-1/2 z-30 flex w-36 -translate-y-1/2 flex-col gap-1 rounded-xl border border-[#d4a037]/40 bg-[#0e1014]/92 p-2 text-center shadow-lg">
           <p className="text-[10px] font-bold uppercase tracking-wide text-[#f4c55b]">Finished</p>
@@ -813,7 +772,7 @@ export function GameHUD({
                 aria-label="Previous player"
                 className="rounded px-1 text-xs text-[#f2ece1] hover:bg-white/10"
               >
-                ‹
+                ΓÇ╣
               </button>
               <span className="min-w-0 flex-1 truncate text-[10px] text-[#c6c1b8]">
                 {spectateTargetName ?? 'Teammate'}
@@ -824,7 +783,7 @@ export function GameHUD({
                 aria-label="Next player"
                 className="rounded px-1 text-xs text-[#f2ece1] hover:bg-white/10"
               >
-                ›
+                ΓÇ║
               </button>
             </div>
           ) : (
@@ -850,9 +809,9 @@ export function GameHUD({
           aria-hidden="true"
         />
       )}
-
+      <div className="relative z-10">
       {/* Top Perimeter */}
-      <div className="relative z-10 flex items-start justify-between gap-1.5 sm:gap-3">
+      <div className="flex items-start justify-between gap-1.5 sm:gap-3">
         {/* Top-Left: Map Title, Difficulty, Mode, Timer & Optional FPS */}
         <div className="pointer-events-auto max-w-[36vw] sm:max-w-none rounded-xl border border-white/10 bg-[#0e1014]/88 px-2 py-1 sm:px-3.5 sm:py-2">
           <div className="flex items-center gap-1 sm:gap-2 text-[10px] sm:text-xs text-[#d4a037]">
@@ -939,9 +898,11 @@ export function GameHUD({
               onClick={onActivateSwitch}
               className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[#38bdf8]/60 bg-[#0d1924]/95 px-3 py-1 text-xs font-semibold text-[#7dd3fc] shadow-lg hover:bg-[#132535]"
             >
-              <span className="font-mono-tabular rounded bg-[#38bdf8]/20 px-1.5 py-0.5 text-[10px]">
-                E
-              </span>
+              {!touchActive && (
+                <span className="font-mono-tabular rounded bg-[#38bdf8]/20 px-1.5 py-0.5 text-[10px]">
+                  E
+                </span>
+              )}
               <span>
                 {switchPrompt.active ? 'Reset' : 'Pull'} {switchPrompt.label}
               </span>
@@ -1012,14 +973,22 @@ export function GameHUD({
               onClick={onToggleLanternMode}
               data-tutorial="lantern"
               aria-label={
-                torchEnabled
-                  ? `Turn lantern OFF (G). Current beam: ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}`
-                  : `Turn lantern ON (G). Starts OFF; will use ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'} beam`
+                touchActive
+                  ? torchEnabled
+                    ? `Turn lantern OFF. Current beam: ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}`
+                    : `Turn lantern ON. Starts OFF; will use ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'} beam`
+                  : torchEnabled
+                    ? `Turn lantern OFF (G). Current beam: ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}`
+                    : `Turn lantern ON (G). Starts OFF; will use ${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'} beam`
               }
               title={
-                torchEnabled
-                  ? `Lantern ON (${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}) - press G, gamepad B or D-pad Up to turn OFF`
-                  : 'Lantern OFF (every run starts OFF) - press G, gamepad B, D-pad Up or this button to turn ON'
+                touchActive
+                  ? torchEnabled
+                    ? `Lantern ON (${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}) - tap to turn OFF`
+                    : 'Lantern OFF (every run starts OFF) - tap this button to turn ON'
+                  : torchEnabled
+                    ? `Lantern ON (${lanternMode === 'spot' ? 'Focused Spot' : 'Wide Flood'}) - press G, gamepad B or D-pad Up to turn OFF`
+                    : 'Lantern OFF (every run starts OFF) - press G, gamepad B, D-pad Up or this button to turn ON'
               }
               className={`flex h-9 sm:h-11 items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 text-xs font-medium transition-colors ${
                 !torchEnabled
@@ -1031,7 +1000,11 @@ export function GameHUD({
             >
               <Flashlight className="h-4 w-4" />
               <span className="hidden sm:inline">
-                {!torchEnabled ? 'Lantern Off (G)' : lanternMode === 'spot' ? 'Beam On (G)' : 'Wide On (G)'}
+                {!torchEnabled
+                  ? touchActive ? 'Lantern Off' : 'Lantern Off (G)'
+                  : lanternMode === 'spot'
+                    ? touchActive ? 'Beam On' : 'Beam On (G)'
+                    : touchActive ? 'Wide On' : 'Wide On (G)'}
               </span>
             </button>
 
@@ -1148,7 +1121,48 @@ export function GameHUD({
           {!customLayout && squadNode}
         </div>
       </div>
-
+      {(gateCountdown !== null || (showCoachHints && coachHintVisible)) && (
+        <div className="pointer-events-none absolute inset-x-0 top-full z-40 mt-1 flex flex-col items-center gap-1">
+          {gateCountdown !== null && (
+            <div className="flex items-center gap-2 rounded-lg border border-[#d4a037]/35 bg-[#0e1014]/82 px-2.5 py-1 shadow-lg backdrop-blur-[2px]">
+              <span
+                key={gateCountdown}
+                className="royale-pop font-display text-xl font-black leading-none text-[#f4c55b] drop-shadow-[0_0_10px_rgba(244,197,91,0.45)] sm:text-2xl"
+              >
+                {gateCountdown}
+              </span>
+              <span className="text-[9px] font-semibold uppercase leading-tight tracking-[0.2em] text-[#c6c1b8] sm:text-[10px]">
+                Gate opens in
+              </span>
+            </div>
+          )}
+          {showCoachHints && coachHintVisible && (
+            <div className="flex w-full justify-center pl-[10.5rem] pr-3 sm:pl-[10.75rem]">
+            <div className="max-w-[min(100%,34rem)] rounded-xl border border-[#d4a037]/25 bg-[#0e1014]/88 px-3 py-1.5 text-center text-[11px] leading-relaxed text-[#d2cec5] shadow-lg sm:text-xs">
+              {touchActive ? (
+                <>
+                  Roam the starting plaza now - the gate stays closed until 0. Use the
+                  joystick to move, drag the view to look, and the Jump button to hop. The
+                  run clock starts when you enter the maze.
+                </>
+              ) : (
+                <>
+                  Walk, run and jump around the starting plaza now - the gate stays closed
+                  until 0. <span className="font-semibold text-[#f4c55b]">WASD / Arrows</span> move
+                  {' · '}<span className="font-semibold text-[#f4c55b]">Space</span> jump
+                  {' · '}<span className="font-semibold text-[#f4c55b]">R / Shift</span> run
+                  {' · '}Drag to look. The run clock starts when you enter the maze.
+                  <span className="mt-1 block text-[10px] text-[#b9b4a8] sm:text-[11px]">
+                    F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen · Double-click viewport also toggles Mouse Look
+                  </span>
+                </>
+              )}
+            </div>
+            </div>
+          )}
+        </div>
+      )}
+      </div>
       {/* Center Reticle & Desktop Pointer Lock Guidance */}
       <div className="relative z-10 flex flex-col items-center justify-center">
         {pointerLocked || touchActive ? (
@@ -1252,8 +1266,8 @@ export function GameHUD({
             </div>
           )}
           {touchActive && showCoachHints && (
-            <p className="hidden sm:block rounded-md border border-white/10 bg-[#0e1014]/80 px-2.5 py-1.5 text-right text-[10px] leading-snug text-[#d2cec5]">
-              Joystick Move · Drag screen Look · Jump button · G / B Lantern ON/OFF
+            <p className="hidden lg:block rounded-md border border-white/10 bg-[#0e1014]/80 px-2.5 py-1.5 text-right text-[10px] leading-snug text-[#d2cec5]">
+              Joystick Move · Drag screen Look · Jump button · Lantern button ON/OFF
             </p>
           )}
         </div>

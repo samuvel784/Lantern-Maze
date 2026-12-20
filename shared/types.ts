@@ -307,6 +307,11 @@ export interface PlayerState {
   colorIndex: number;
   /** Which character model this player uses (see shared/characters.ts). */
   characterId?: string;
+  /**
+   * Random device-generated local profile id (for example EXP-1A2B3C4D).
+   * Used on the client to apply its persistent block list; it is not an account.
+   */
+  profileId?: string;
   spawnIndex: number;
   position: Vec3;
   yaw: number;
@@ -389,6 +394,37 @@ export interface ActionAck<T = undefined> {
   data?: T;
 }
 
+export type PlayerReportStatus = 'open' | 'reviewed' | 'actioned' | 'dismissed';
+
+/** Returned to the reporter after a report is saved. Deliberately contains no moderator data. */
+export interface PlayerReportReceipt {
+  reportId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** One stored player report. Contains no IP addresses, socket ids, chat history or voice audio. */
+export interface PlayerReportRecord {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+  status: PlayerReportStatus;
+  reason: string;
+  matchId: string;
+  roomCode?: string;
+  reporter: {
+    profileId?: string;
+    displayName: string;
+  };
+  target: {
+    profileId?: string;
+    displayName: string;
+  };
+  reviewedAt?: number;
+  moderatorNote?: string;
+}
+
 export interface ClientToServerEvents {
   'lobby:createPrivate': (
     payload: {
@@ -400,6 +436,8 @@ export interface ClientToServerEvents {
       rules?: Partial<MazeRuleConfig>;
       /** Opaque per-tab session id used to reclaim this seat after a reconnect or refresh. */
       clientSessionId?: string;
+      /** Random local profile id (EXP-XXXXXXXX), used for persistent client-side blocks and reports. */
+      profileId?: string;
     },
     ack: (res: ActionAck<MatchRoomSnapshot>) => void,
   ) => void;
@@ -410,6 +448,7 @@ export interface ClientToServerEvents {
       colorIndex?: number;
       characterId?: string;
       clientSessionId?: string;
+      profileId?: string;
     },
     ack: (res: ActionAck<MatchRoomSnapshot>) => void,
   ) => void;
@@ -480,6 +519,10 @@ export interface ClientToServerEvents {
   'callout:send': (
     payload: { calloutId: QuickCalloutId },
     ack?: (res: ActionAck<QuickCalloutEvent>) => void,
+  ) => void;
+  'moderation:reportPlayer': (
+    payload: { targetPlayerId: string; reason?: string },
+    ack: (res: ActionAck<PlayerReportReceipt>) => void,
   ) => void;
   'webrtc:offer': (payload: { targetId: string; sdp: RTCSessionDescriptionInit }) => void;
   'webrtc:answer': (payload: { targetId: string; sdp: RTCSessionDescriptionInit }) => void;

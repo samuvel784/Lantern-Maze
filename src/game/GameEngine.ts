@@ -78,6 +78,7 @@ import {
   type TorchFlickerMode,
 } from '../storage/SettingsStorage.ts';
 import { NETWORK_SYNC_INTERVAL_MS } from './GameConfig.ts';
+import { FootprintTrail } from './FootprintTrail.ts';
 
 export interface SoloVictorySummary {
   elapsedMs: number;
@@ -85,6 +86,10 @@ export interface SoloVictorySummary {
   parTimesMs?: ParTimesMs;
   splits: SplitTelemetryItem[];
   isNewGhostPb: boolean;
+  /** Relics active in this run (0 when the level's relic rule is off). */
+  relicTotal: number;
+  /** How many of those relics were collected before escaping. */
+  relicCollected: number;
   /** Solo Royale levels: the final standings against the three rival runners. */
   rivalStandings?: RivalStanding[];
 }
@@ -116,37 +121,8 @@ export interface GameEngineCallbacks {
   onRivalFinished?: (name: string, timeMs: number) => void;
 }
 
-interface FootprintEntry {
-  x: number;
-  z: number;
-  yaw: number;
-  spawnedAt: number;
-  active: boolean;
-}
-
-const MAX_FOOTPRINTS = 140;
-const FOOTPRINT_LIFETIME_SEC = 12;
 const MAX_MARKER_CHARGES = 4;
 const MARKER_RECHARGE_MS = 18000;
-
-function createFootprintTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 64, 128);
-  ctx.fillStyle = 'rgba(18, 16, 14, 0.58)';
-  // Boot sole + heel
-  ctx.beginPath();
-  ctx.ellipse(32, 42, 16, 28, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.roundRect(18, 78, 28, 26, 8);
-  ctx.fill();
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
 
 export class GameEngine {
   private readonly sceneManager: SceneManager;
@@ -273,24 +249,9 @@ export class GameEngine {
   private lastPingAtMs = 0;
   private nearestSwitchKey: string | null = null;
 
-  // Footprints instanced ring buffer
-  private readonly footprintTex: THREE.CanvasTexture;
-  private readonly footprintGeo: THREE.PlaneGeometry;
-  private readonly footprintMat: THREE.MeshBasicMaterial;
-  private readonly footprintMesh: THREE.InstancedMesh;
-  private readonly footprints: FootprintEntry[] = Array.from({ length: MAX_FOOTPRINTS }, () => ({
-    x: 0,
-    z: 0,
-    yaw: 0,
-    spawnedAt: 0,
-    active: false,
-  }));
-  private footprintCursor = 0;
-  /** Footprint lifetime clock: advances only while gameplay is not paused. */
-  private footprintElapsedSec = 0;
+  // Footprint instanced ring buffer (owned by FootprintTrail)
+  private readonly footprintTrail: FootprintTrail;
   private localFootprintAccum = 0;
-  private footprintSideFlip = false;
-  private readonly fpDummy = new THREE.Object3D();
   // Reused per-frame buffers so mechanism checks do not allocate on low-end phones.
   private readonly scratchPlateIds: string[] = [];
   private readonly scratchSwitchIds: string[] = [];
@@ -412,25 +373,7 @@ export class GameEngine {
     this.applyLanternColor(true);
 
     // Footprint decal instanced ring buffer
-    this.footprintTex = createFootprintTexture();
-    this.footprintGeo = new THREE.PlaneGeometry(0.22, 0.38);
-    this.footprintGeo.rotateX(-Math.PI / 2);
-    this.footprintMat = new THREE.MeshBasicMaterial({
-      map: this.footprintTex,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    this.footprintMesh = new THREE.InstancedMesh(
-      this.footprintGeo,
-      this.footprintMat,
-      MAX_FOOTPRINTS,
-    );
-    this.footprintMesh.count = 0;
-    this.footprintMesh.frustumCulled = false;
-    this.sceneManager.scene.add(this.footprintMesh);
+    this.footprintTrail = new FootprintTrail(this.sceneManager.scene);
 
     this.playerController = new PlayerController(
       this.sceneManager.camera,
@@ -772,56 +715,15 @@ export class GameEngine {
   }
 
   private clearFootprints(): void {
-    for (const fp of this.footprints) {
-      fp.active = false;
-    }
-    this.footprintCursor = 0;
-    this.footprintMesh.count = 0;
-    this.footprintMesh.instanceMatrix.needsUpdate = true;
+    this.footprintTrail.clear();
   }
 
   private spawnFootprint(x: number, z: number, yaw: number): void {
-    this.footprintSideFlip = !this.footprintSideFlip;
-    const latOffset = this.footprintSideFlip ? 0.13 : -0.13;
-    const rightX = Math.cos(yaw);
-    const rightZ = -Math.sin(yaw);
-
-    const entry = this.footprints[this.footprintCursor];
-    entry.x = x + rightX * latOffset;
-    entry.z = z + rightZ * latOffset;
-    entry.yaw = yaw;
-    entry.spawnedAt = this.footprintElapsedSec;
-    entry.active = true;
-    this.footprintCursor = (this.footprintCursor + 1) % MAX_FOOTPRINTS;
+    this.footprintTrail.spawn(x, z, yaw);
   }
 
   private updateFootprints(dt: number): void {
-    // Use a gameplay clock so footprints do not fade while the game is paused.
-    if (!this.paused) this.footprintElapsedSec += dt;
-    const elapsed = this.footprintElapsedSec;
-    let activeCount = 0;
-    for (let i = 0; i < MAX_FOOTPRINTS; i++) {
-      const fp = this.footprints[i];
-      if (!fp.active) continue;
-      const age = elapsed - fp.spawnedAt;
-      if (age >= FOOTPRINT_LIFETIME_SEC) {
-        fp.active = false;
-        continue;
-      }
-      const lifeRatio = 1 - age / FOOTPRINT_LIFETIME_SEC;
-      const scale = lifeRatio < 0.35 ? Math.max(0.05, lifeRatio / 0.35) : 1;
-      this.fpDummy.position.set(fp.x, 0.015, fp.z);
-      this.fpDummy.rotation.set(0, fp.yaw, 0);
-      this.fpDummy.scale.set(scale, scale, scale);
-      this.fpDummy.updateMatrix();
-      this.footprintMesh.setMatrixAt(activeCount, this.fpDummy.matrix);
-      activeCount++;
-    }
-    const prevCount = this.footprintMesh.count;
-    this.footprintMesh.count = activeCount;
-    if (activeCount > 0 || prevCount > 0) {
-      this.footprintMesh.instanceMatrix.needsUpdate = true;
-    }
+    this.footprintTrail.update(dt, this.paused);
   }
 
   private clearGhostAvatar(): void {
@@ -3038,12 +2940,19 @@ export class GameEngine {
                 timeMs: finalMs,
               },
             ]);
+            const activeRelics = this.activeRules.relicHunt ? this.activeMaze.relics ?? [] : [];
+            const relicTotal = activeRelics.length;
+            const relicCollected = activeRelics.filter((relic) =>
+              this.localWorldState.collectedRelicIds.includes(relic.id),
+            ).length;
             this.callbacks.onSoloVictory(finalMs, {
               elapsedMs: finalMs,
               medal,
               parTimesMs: this.activeMaze.parTimesMs,
               splits: [...this.recordedSplits],
               isNewGhostPb: saveRes.saved,
+              relicTotal,
+              relicCollected,
               rivalStandings: this.rivals?.standings(finalMs, this.localDisplayName || 'You'),
             });
           }
@@ -3377,10 +3286,7 @@ export class GameEngine {
     this.clearGhostAvatar();
     this.disposeMazeVisuals();
 
-    this.sceneManager.scene.remove(this.footprintMesh);
-    this.footprintGeo.dispose();
-    this.footprintMat.dispose();
-    this.footprintTex.dispose();
+    this.footprintTrail.dispose();
 
     this.sceneManager.camera.remove(this.playerBeamMesh);
     this.playerBeamGeo.dispose();

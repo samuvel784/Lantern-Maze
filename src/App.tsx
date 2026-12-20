@@ -1,3 +1,4 @@
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   lazy,
   Suspense,
@@ -11,7 +12,7 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import { QUICK_CALLOUT_MAP } from '../shared/callouts.ts';
-import { MAZES, getMazeById, getNextCampaignMaze } from '../shared/mazeData/index.ts';
+import { CATALOG_MAZES, HERITAGE_MAZES, MAZES, getMazeById, getNextCampaignMaze } from '../shared/mazeData/index.ts';
 import { DEFAULT_MAZE_RULES, evaluateMedal, formatStopwatch } from '../shared/mazeMechanics.ts';
 import { validateMazeCatalog } from '../shared/mazeValidator.ts';
 import { generateProceduralMaze, getDailyMazeParams, getWeeklyMazeParams } from '../shared/proceduralMaze.ts';
@@ -29,14 +30,14 @@ import type {
   RunRecap,
   SplitTelemetryItem,
 } from '../shared/types.ts';
-import { AudioManager } from './audio/AudioManager.ts';
-import { WebRTCManager, type VoiceStatusSnapshot } from './communication/WebRTCManager.ts';
-import {
+import type { AudioManager } from './audio/AudioManager.ts';
+import type { WebRTCManager, VoiceStatusSnapshot } from './communication/WebRTCManager.ts';
+import type {
   GameEngine,
-  type SoloVictorySummary,
-  type SwitchPromptInfo,
+  SoloVictorySummary,
+  SwitchPromptInfo,
 } from './game/GameEngine.ts';
-import { NetworkClient, type NetworkCallbacks } from './multiplayer/NetworkClient.ts';
+import type { NetworkClient, NetworkCallbacks } from './multiplayer/NetworkClient.ts';
 import {
   getCampaignStats,
   loadCampaignProgress,
@@ -53,6 +54,32 @@ import {
   updateProfileIdentity,
   type LocalProfile,
 } from './storage/ProfileStorage.ts';
+import {
+  addBlockedPlayer,
+  getBlockedPlayerIds,
+  isBlockedPlayer,
+  loadBlockedPlayers,
+  removeBlockedPlayer,
+  removeBlockedPlayerForTarget,
+  saveBlockedPlayers,
+  type BlockedPlayerEntry,
+} from './storage/BlockStorage.ts';
+import {
+  computeUnlocks,
+  isLanternColorUnlocked,
+  sanitizeEquippedLanternColor,
+} from './storage/UnlockStorage.ts';
+import {
+  loadStars,
+  recordStars,
+  resetStars,
+  saveStars,
+  type StarMap,
+} from './storage/StarStorage.ts';
+import { HapticsController, type HapticKind } from './utils/haptics.ts';
+import { ScreenWakeLockController } from './utils/wakeLock.ts';
+import { filterWorldStateForBlockedPlayers, isBlockedAuthor } from './utils/blockedContent.ts';
+import { setLanguage } from './i18n/index.ts';
 import {
   AUDIO_DEFAULT_VALUES,
   LANTERN_DEFAULT_VALUES,
@@ -75,6 +102,7 @@ import { LegalPageRoute, legalRouteFromPath } from './ui/LegalPageRoute.tsx';
 import { RotateLandscapeOverlay } from './ui/RotateLandscapeOverlay.tsx';
 import { TutorialOverlay, type TutorialContext } from './ui/TutorialOverlay.tsx';
 import { useFullscreenBackGuard } from './utils/useFullscreenBackGuard.ts';
+import { isNativeApp } from './utils/platform.ts';
 import { MazeBriefingModal } from './ui/MazeBriefingModal.tsx';
 import { clearInviteCodeFromUrl, readInviteCodeFromUrl } from './utils/invite.ts';
 import { isEmoteKind, type EmoteKind } from '../shared/characters.ts';
@@ -86,6 +114,7 @@ import {
   loadWeeklyChallenge,
   recordProceduralCompletion,
   recordWeeklyCompletion,
+  saveWeeklyChallenge,
   weeklyWeekKeyFromMazeId,
 } from './storage/ChallengeStorage.ts';
 import { hasAcceptedCurrentTerms, recordTermsAcceptance } from './storage/TermsStorage.ts';
@@ -143,6 +172,9 @@ interface VictoryState {
   /** Each squad member's own explored route, keyed by player id. */
   playerRecaps?: Record<string, RunRecap>;
   firstWin?: boolean;
+  /** Relics active in this run and how many were collected, for star display. */
+  relicTotal?: number;
+  relicCollected?: number;
 }
 
 const DEFAULT_MAZE = MAZES[0];
@@ -244,7 +276,11 @@ export default function App() {
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
 
-  const [settings, setSettings] = useState<PlayerSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<PlayerSettings>(() => {
+    const loaded = loadSettings();
+    setLanguage(loaded.language);
+    return loaded;
+  });
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -257,6 +293,16 @@ export default function App() {
   const [campaign, setCampaign] = useState<CampaignProgress>(() => loadCampaignProgress());
   const campaignRef = useRef(campaign);
   campaignRef.current = campaign;
+
+  const [stars, setStars] = useState<StarMap>(() => loadStars());
+  const starsRef = useRef(stars);
+  starsRef.current = stars;
+
+  const hapticsRef = useRef<HapticsController | null>(null);
+  const triggerHaptic = useCallback((kind: HapticKind) => {
+    if (!hapticsRef.current) hapticsRef.current = new HapticsController();
+    hapticsRef.current.trigger(kind, settingsRef.current.vibration);
+  }, []);
 
   const [screen, setScreen] = useState<AppScreen>('splash');
   const screenRef = useRef<AppScreen>(screen);
@@ -341,6 +387,31 @@ export default function App() {
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
+  const unlockBadges = useMemo(
+    () => computeUnlocks({ profile, campaign, weeklyStreak }),
+    [profile, campaign, weeklyStreak],
+  );
+
+  // Language + active-run wake lock lifecycle.
+  useEffect(() => {
+    setLanguage(settings.language);
+    document.documentElement.lang = settings.language;
+  }, [settings.language]);
+
+  const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
+  useEffect(() => {
+    const controller = new ScreenWakeLockController();
+    wakeLockRef.current = controller;
+    return () => {
+      controller.dispose();
+      wakeLockRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    const runActive = screen === 'playing' && !paused && settings.keepScreenAwake;
+    void wakeLockRef.current?.setActive(runActive);
+  }, [screen, paused, settings.keepScreenAwake]);
+
   const [isSolo, setIsSolo] = useState(true);
   const isSoloRef = useRef(isSolo);
   isSoloRef.current = isSolo;
@@ -386,6 +457,13 @@ export default function App() {
   // Text-chat mute is local and remembered for the current room session only.
   const [mutedChatPlayerIds, setMutedChatPlayerIds] = useState<string[]>([]);
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
+  // Persistent local block list: hidden across rooms, stored only on this device.
+  const [blockedPlayers, setBlockedPlayers] = useState<BlockedPlayerEntry[]>(() =>
+    loadBlockedPlayers(),
+  );
+  const blockedPlayersRef = useRef(blockedPlayers);
+  blockedPlayersRef.current = blockedPlayers;
+  const blockedNoticeKeyRef = useRef('');
 
   const [elapsedMs, setElapsedMs] = useState(0);
   const playStartTimestampRef = useRef(0);
@@ -487,6 +565,60 @@ export default function App() {
     }, durationMs);
   }, []);
 
+  // Applies the persistent local block list to voice connections for a room
+  // snapshot and warns once when a blocked player is present.
+  const syncRoomVoice = useCallback(
+    (selfId: string, snapshot: MatchRoomSnapshot) => {
+      const blockedIds = getBlockedPlayerIds(
+        snapshot.players,
+        blockedPlayersRef.current,
+        profileRef.current.playerId,
+      );
+      webrtcRef.current?.setBlockedPeers(blockedIds);
+      webrtcRef.current?.syncPeers(
+        selfId,
+        snapshot.players.map((p) => p.id),
+        snapshot.matchId,
+      );
+      const key = blockedIds.length
+        ? `${snapshot.matchId}:${[...blockedIds].sort().join(',')}`
+        : '';
+      if (key && blockedNoticeKeyRef.current !== key) {
+        blockedNoticeKeyRef.current = key;
+        const text =
+          'A blocked player is in this room. Their chat, callouts and voice are hidden on this device.';
+        if (screenRef.current === 'playing') pushNotice(text, 3600);
+        else setLobbyNotice(text);
+      } else if (!key) {
+        blockedNoticeKeyRef.current = '';
+      }
+    },
+    [pushNotice],
+  );
+
+  const applyBlockedPlayers = useCallback((next: BlockedPlayerEntry[]) => {
+    blockedPlayersRef.current = next;
+    setBlockedPlayers(next);
+    saveBlockedPlayers(next);
+    const snapshot = matchRef.current;
+    const selfId = networkRef.current?.getSocketId() || '';
+    if (snapshot && selfId) {
+      const blockedIds = getBlockedPlayerIds(
+        snapshot.players,
+        next,
+        profileRef.current.playerId,
+      );
+      webrtcRef.current?.setBlockedPeers(blockedIds);
+      webrtcRef.current?.syncPeers(
+        selfId,
+        snapshot.players.map((p) => p.id),
+        snapshot.matchId,
+      );
+    } else {
+      webrtcRef.current?.setBlockedPeers([]);
+    }
+  }, []);
+
   const selectedMazeDef = useMemo(() => {
     if (match?.mazeDefinition) return match.mazeDefinition;
     if (match?.proceduralParams) return generateProceduralMaze(match.proceduralParams);
@@ -509,7 +641,7 @@ export default function App() {
     [weeklyChallengeParams],
   );
   const collectionMazes = useMemo(
-    () => [...MAZES, dailyChallengeMaze, weeklyChallengeMaze],
+    () => [...MAZES, ...HERITAGE_MAZES, dailyChallengeMaze, weeklyChallengeMaze],
     [dailyChallengeMaze, weeklyChallengeMaze],
   );
 
@@ -545,6 +677,8 @@ export default function App() {
         !showHandbook &&
         !showMapDrawer &&
         !showEndlessModal &&
+        !featureTip &&
+        !reportTarget &&
         !briefing));
 
   useEffect(() => {
@@ -574,13 +708,43 @@ export default function App() {
   const activeMazeSummary = useMemo(() => toMazeSummary(selectedMazeDef), [selectedMazeDef]);
   const campaignStats = useMemo(() => getCampaignStats(campaign), [campaign]);
 
-  const visibleMessages = useMemo(
+  const blockedPlayerIds = useMemo(
     () =>
-      messages.filter(
-        (m) => m.senderId === localPlayerId || !mutedChatPlayerIds.includes(m.senderId),
-      ),
-    [messages, mutedChatPlayerIds, localPlayerId],
+      match
+        ? getBlockedPlayerIds(match.players, blockedPlayers, profileRef.current.playerId)
+        : [],
+    [match, blockedPlayers],
   );
+  const blockedPlayerIdsRef = useRef<string[]>([]);
+  blockedPlayerIdsRef.current = blockedPlayerIds;
+
+  const isBlockedSender = useCallback((senderId: string, senderName?: string) => {
+    if (!senderId || senderId === networkRef.current?.getSocketId()) return false;
+    const selfProfileId = profileRef.current.playerId;
+    const roomPlayer = matchRef.current?.players.find((p) => p.id === senderId);
+    if (roomPlayer) {
+      return isBlockedPlayer(blockedPlayersRef.current, roomPlayer, { selfProfileId });
+    }
+    if (blockedPlayerIdsRef.current.includes(senderId)) return true;
+    return isBlockedPlayer(
+      blockedPlayersRef.current,
+      { displayName: senderName ?? '' },
+      { selfProfileId },
+    );
+  }, []);
+
+  const visibleMessages = useMemo(() => {
+    const selfProfileId = profileRef.current.playerId;
+    return messages.filter((m) => {
+      if (m.senderId === localPlayerId) return true;
+      if (mutedChatPlayerIds.includes(m.senderId)) return false;
+      const roomPlayer = match?.players.find((p) => p.id === m.senderId);
+      if (roomPlayer) {
+        return !isBlockedPlayer(blockedPlayers, roomPlayer, { selfProfileId });
+      }
+      return !isBlockedPlayer(blockedPlayers, { displayName: m.senderName }, { selfProfileId });
+    });
+  }, [messages, mutedChatPlayerIds, blockedPlayers, match?.players, localPlayerId]);
 
   const toggleTextMute = useCallback((playerId: string) => {
     setMutedChatPlayerIds((prev) =>
@@ -676,7 +840,15 @@ export default function App() {
   }, [clearCelebrationTimer, finishCelebrationAutoReturn]);
 
   const recordMatchVictoryStats = useCallback(
-    (mazeId: string, ms: number, options?: { recordPersonalBest?: boolean }) => {
+    (
+      mazeId: string,
+      ms: number,
+      options?: {
+        recordPersonalBest?: boolean;
+        relicTotal?: number;
+        relicCollected?: number;
+      },
+    ) => {
       const profRes = recordProfileMatchCompletion(
         profileRef.current,
         mazeId,
@@ -693,10 +865,19 @@ export default function App() {
         options,
       );
       setCampaign(campRes.progress);
+      const starRes =
+        options?.recordPersonalBest === false
+          ? null
+          : recordStars(starsRef.current, mazeId, ms, undefined, {
+              relicTotal: options?.relicTotal,
+              relicCollected: options?.relicCollected,
+            });
+      if (starRes) setStars(starRes.stars);
       return {
         isNewBest: profRes.isNewBest,
         previousBestMs: profRes.previousBestMs,
         unlockedNextMazeName: campRes.unlockedNextMaze?.name,
+        starsEarned: starRes?.earned ?? 0,
       };
     },
     [],
@@ -752,11 +933,7 @@ export default function App() {
         }
 
         if (selfId) {
-          webrtcRef.current?.syncPeers(
-            selfId,
-            snapshot.players.map((p) => p.id),
-            snapshot.matchId,
-          );
+          syncRoomVoice(selfId, snapshot);
         }
 
         if (
@@ -834,11 +1011,7 @@ export default function App() {
         setWorldState(snapshot.worldState);
 
         if (selfId) {
-          webrtcRef.current?.syncPeers(
-            selfId,
-            snapshot.players.map((p) => p.id),
-            snapshot.matchId,
-          );
+          syncRoomVoice(selfId, snapshot);
         }
 
         pendingMatchRef.current = {
@@ -851,13 +1024,16 @@ export default function App() {
         setScreen('loadingMatch');
       },
       onWorldState: (ws) => {
-        setWorldState(ws);
-        engineRef.current?.applyServerWorldState(ws);
+        const safe = filterWorldStateForBlockedPlayers(ws, blockedPlayerIdsRef.current);
+        setWorldState(safe);
+        engineRef.current?.applyServerWorldState(safe);
       },
       onMarkerPlaced: (marker) => {
+        if (isBlockedAuthor(marker.ownerId, blockedPlayerIdsRef.current)) return;
         engineRef.current?.applyServerMarker(marker);
       },
       onWorldPing: (ping) => {
+        if (isBlockedAuthor(ping.ownerId, blockedPlayerIdsRef.current)) return;
         engineRef.current?.applyServerPing(ping);
       },
       onPlayerMoved: (payload) => {
@@ -915,6 +1091,12 @@ export default function App() {
           setWeeklyStreak(recordWeeklyCompletion(weeklyKey, recordedMs).record.streak);
         }
         const wasFirstWin = profileRef.current.matchesCompleted === 0;
+        const activeRelics = snapshot.rules.relicHunt ? maze.relics ?? [] : [];
+        const relicTotal = activeRelics.length;
+        const collectedRelicIds = snapshot.worldState?.collectedRelicIds ?? [];
+        const relicCollected = activeRelics.filter((relic) =>
+          collectedRelicIds.includes(relic.id),
+        ).length;
         const statsOutcome =
           maze.isProcedural || recordedMs === undefined
             ? { isNewBest: false, previousBestMs: undefined, unlockedNextMazeName: undefined }
@@ -922,11 +1104,14 @@ export default function App() {
                 // Co-op uses one shared squad clock; only a race (Royale) has
                 // an individual finish time that can count as a personal best.
                 recordPersonalBest: isRoyale,
+                relicTotal,
+                relicCollected,
               });
         setVictoryActionError(null);
         if (maze.isProcedural) {
           setProceduralCompletions(recordProceduralCompletion(maze.id));
         }
+        triggerHaptic('success');
         setVictoryInfo({
           maze,
           isSolo: false,
@@ -939,6 +1124,8 @@ export default function App() {
           recap: engineRef.current?.getRecapData() ?? undefined,
           playerRecaps: engineRef.current?.getSquadRecapData() ?? undefined,
           firstWin: wasFirstWin,
+          relicTotal,
+          relicCollected,
         });
         setPaused(false);
         setShowSettings(false);
@@ -988,6 +1175,7 @@ export default function App() {
         pushNotice(text, 3200);
       },
       onQuickCallout: (callout) => {
+        if (isBlockedSender(callout.senderId, callout.senderName)) return;
         const selfId = networkRef.current?.getSocketId() || '';
         const isOwn = callout.senderId === selfId;
         const preset = QUICK_CALLOUT_MAP[callout.calloutId];
@@ -1035,21 +1223,27 @@ export default function App() {
         ]);
       },
       onEmote: (p) => {
+        if (blockedPlayerIdsRef.current.includes(p.playerId)) return;
         if (isEmoteKind(p.kind)) engineRef.current?.playEmote(p.playerId, p.kind);
       },
       onChatMessage: (msg) => {
+        if (isBlockedSender(msg.senderId, msg.senderName)) return;
         setMessages((prev) => [...prev.slice(-79), msg]);
       },
       onWebRTCOffer: ({ fromId, sdp }) => {
+        if (blockedPlayerIdsRef.current.includes(fromId)) return;
         void webrtcRef.current?.handleOffer(fromId, sdp);
       },
       onWebRTCAnswer: ({ fromId, sdp }) => {
+        if (blockedPlayerIdsRef.current.includes(fromId)) return;
         void webrtcRef.current?.handleAnswer(fromId, sdp);
       },
       onWebRTCIce: ({ fromId, candidate }) => {
+        if (blockedPlayerIdsRef.current.includes(fromId)) return;
         void webrtcRef.current?.handleIceCandidate(fromId, candidate);
       },
       onPeerVoiceState: ({ playerId, micEnabled, muted, speakerEnabled }) => {
+        if (blockedPlayerIdsRef.current.includes(playerId)) return;
         setPeerVoiceStates((prev) => ({
           ...prev,
           [playerId]: { micEnabled, muted, speakerEnabled: speakerEnabled !== false },
@@ -1065,6 +1259,7 @@ export default function App() {
   }, [
     beginOutdoorCelebration,
     clearCelebrationTimer,
+    isBlockedSender,
     pushNotice,
     recordMatchVictoryStats,
     selectedMazeDef,
@@ -1086,10 +1281,23 @@ export default function App() {
     };
   }, []);
 
-  // Initialize persistent Audio, Network, WebRTC, and isolated Three.js GameEngine once
+  // Initialize persistent Audio, Network, WebRTC, and isolated Three.js GameEngine once.
+  // Loaded asynchronously so the intro/splash shell does not carry the 3D engine in the main chunk.
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
+    let cancelled = false;
+    let cleanup: (() => void) | null = null;
+
+    const boot = async () => {
+      const modules = await Promise.all([
+        import('./audio/AudioManager.ts'),
+        import('./communication/WebRTCManager.ts'),
+        import('./game/GameEngine.ts'),
+        import('./multiplayer/NetworkClient.ts'),
+      ]).catch(() => null);
+      if (!modules || cancelled) return;
+      const [{ AudioManager }, { WebRTCManager }, { GameEngine }, { NetworkClient }] = modules;
 
     const audio = new AudioManager();
     audio.applySettings(settingsRef.current);
@@ -1141,12 +1349,15 @@ export default function App() {
             setWeeklyStreak(recordWeeklyCompletion(weeklyKey, ms).record.streak);
           }
           const wasFirstWin = profileRef.current.matchesCompleted === 0;
+          const relicTotal = summary?.relicTotal ?? 0;
+          const relicCollected = summary?.relicCollected ?? 0;
           const outcome = finishedMaze.isProcedural
             ? { isNewBest: Boolean(summary?.isNewGhostPb), previousBestMs: undefined, unlockedNextMazeName: undefined }
-            : recordMatchVictoryStats(finishedMaze.id, ms);
+            : recordMatchVictoryStats(finishedMaze.id, ms, { relicTotal, relicCollected });
           if (finishedMaze.isProcedural) {
             setProceduralCompletions(recordProceduralCompletion(finishedMaze.id));
           }
+          triggerHaptic(outcome.isNewBest ? 'success' : 'medium');
           setVictoryActionError(null);
           setVictoryInfo({
             maze: finishedMaze,
@@ -1162,6 +1373,8 @@ export default function App() {
             rivalStandings: summary?.rivalStandings,
             recap: engineRef.current?.getRecapData() ?? undefined,
             firstWin: wasFirstWin,
+            relicTotal,
+            relicCollected,
           });
           beginOutdoorCelebration();
         },
@@ -1190,6 +1403,7 @@ export default function App() {
           setSwitchPrompt(prompt);
         },
         onSplitRecorded: (split) => {
+          triggerHaptic('light');
           setLatestSplit(split);
           if (latestSplitTimerRef.current !== null) {
             window.clearTimeout(latestSplitTimerRef.current);
@@ -1240,7 +1454,7 @@ export default function App() {
       onPeerVoiceState: (p) => callbacksRef.current().onPeerVoiceState(p),
     });
 
-    return () => {
+    cleanup = () => {
       if (hudNoticeTimerRef.current !== null) {
         window.clearTimeout(hudNoticeTimerRef.current);
       }
@@ -1258,7 +1472,15 @@ export default function App() {
       engine.dispose();
       audio.dispose();
     };
-  }, [beginOutdoorCelebration, pushNotice, recordMatchVictoryStats]);
+    };
+
+    void boot();
+
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [beginOutdoorCelebration, pushNotice, recordMatchVictoryStats, triggerHaptic]);
 
   // Honour the in-app Reduce Motion setting for CSS animations and the victory particles.
   useEffect(() => {
@@ -1366,47 +1588,104 @@ export default function App() {
     return arrivedAfterMs;
   }, []);
 
+  // Shared shell Back/Escape handling. Closes the topmost panel or toggles the
+  // pause state in a run; returns true when it handled the request. Escape must
+  // stay browser-owned when nothing is open (it is how pointer lock exits).
+  const handleBackNavigation = useCallback(
+    (openPauseIfRunning: boolean): boolean => {
+      if (showHudEditor) {
+        setShowHudEditor(false);
+        setShowSettings(true);
+        return true;
+      }
+      if (showSettings) {
+        setShowSettings(false);
+        return true;
+      }
+      if (showHandbook) {
+        setShowHandbook(false);
+        return true;
+      }
+      if (showMapDrawer) {
+        setShowMapDrawer(false);
+        return true;
+      }
+      if (showIdentityModal) {
+        pendingActionRef.current = null;
+        setShowIdentityModal(false);
+        return true;
+      }
+      if (reportTarget) {
+        setReportTarget(null);
+        return true;
+      }
+      if (featureTip) {
+        setFeatureTip(null);
+        return true;
+      }
+      if (screenRef.current === 'playing') {
+        if (pausedRef.current) {
+          setPaused(false);
+          engineRef.current?.setPaused(false);
+          if (!landscape.isTouchDevice && !pointerLockFallback) {
+            engineRef.current?.requestPointerLock();
+          }
+          return true;
+        }
+        if (openPauseIfRunning) {
+          setPaused(true);
+          engineRef.current?.setPaused(true);
+          return true;
+        }
+      }
+      return false;
+    },
+    [
+      showHudEditor,
+      showSettings,
+      showHandbook,
+      showMapDrawer,
+      showIdentityModal,
+      reportTarget,
+      featureTip,
+      landscape.isTouchDevice,
+      pointerLockFallback,
+    ],
+  );
+
   // Global Escape handling for Settings, Handbook, Map Drawer, Profile Modal & Pause Menu
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (showHudEditor) {
-        e.preventDefault();
-        setShowHudEditor(false);
-        setShowSettings(true);
-      } else if (showSettings) {
-        e.preventDefault();
-        setShowSettings(false);
-      } else if (showHandbook) {
-        e.preventDefault();
-        setShowHandbook(false);
-      } else if (showMapDrawer) {
-        e.preventDefault();
-        setShowMapDrawer(false);
-      } else if (showIdentityModal) {
-        e.preventDefault();
-        pendingActionRef.current = null;
-        setShowIdentityModal(false);
-      } else if (screenRef.current === 'playing' && pausedRef.current) {
-        e.preventDefault();
-        setPaused(false);
-        engineRef.current?.setPaused(false);
-        if (!landscape.isTouchDevice && !pointerLockFallback) {
-          engineRef.current?.requestPointerLock();
-        }
-      }
+      if (!handleBackNavigation(false)) return;
+      e.preventDefault();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    showHudEditor,
-    showSettings,
-    showHandbook,
-    showMapDrawer,
-    showIdentityModal,
-    landscape.isTouchDevice,
-    pointerLockFallback,
-  ]);
+  }, [handleBackNavigation]);
+
+  // Android hardware/predictive back: same shell behavior as Escape, but it
+  // opens the pause menu instead of dropping the player out of a live run.
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (handleBackNavigation(true)) return;
+      if (canGoBack) {
+        window.history.back();
+        return;
+      }
+      void CapacitorApp.exitApp();
+    }).then((registered) => {
+      if (disposed) void registered.remove();
+      else handle = registered;
+    });
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
+  }, [handleBackNavigation]);
 
   // Global fullscreen toggle: F enters/exits fullscreen. Esc stays browser-owned.
   useEffect(() => {
@@ -1442,6 +1721,7 @@ export default function App() {
       setTutorialDismissedLobby(false);
       setTutorialDismissedGame(false);
     }
+    setLanguage(next.language);
     setSettings(next);
     saveSettings(next);
     audioRef.current?.applySettings(next);
@@ -1449,6 +1729,14 @@ export default function App() {
     webrtcRef.current?.setVoiceVolume(next.voiceVolume);
     engineRef.current?.applySettings(next);
   }, []);
+
+  // A restored or reset profile may no longer qualify for an earned tint.
+  useEffect(() => {
+    const safe = sanitizeEquippedLanternColor(settingsRef.current.lanternColor, unlockBadges);
+    if (safe !== settingsRef.current.lanternColor) {
+      handleUpdateSettings({ ...settingsRef.current, lanternColor: safe });
+    }
+  }, [unlockBadges, handleUpdateSettings]);
 
   const handleToggleAudioMute = useCallback(() => {
     audioRef.current?.playUIClick();
@@ -1644,7 +1932,7 @@ export default function App() {
     setLobbyError(null);
     setQueueMode('private');
     ensureIdentityThen(async () => {
-      const { displayName, colorIndex, characterId } = profileRef.current;
+      const { displayName, colorIndex, characterId, playerId } = profileRef.current;
       setIsSearching(true);
       const res = await networkRef.current!.createPrivateRoom(
         selectedMazeDef.id,
@@ -1653,6 +1941,7 @@ export default function App() {
         selectedMazeDef.isProcedural ? proceduralParams ?? undefined : undefined,
         rulesRef.current,
         characterId,
+        playerId,
       );
       setIsSearching(false);
       if (!res.ok || !res.data) {
@@ -1666,11 +1955,7 @@ export default function App() {
       setPeerVoiceStates({});
       setMessages([]);
       if (selfId) {
-        webrtcRef.current?.syncPeers(
-          selfId,
-          res.data.players.map((p) => p.id),
-          res.data.matchId,
-        );
+        syncRoomVoice(selfId, res.data);
       }
     });
   }, [selectedMazeDef.id, selectedMazeDef.isProcedural, proceduralParams, ensureIdentityThen]);
@@ -1710,6 +1995,7 @@ export default function App() {
         procArg,
         rulesRef.current,
         profileRef.current.characterId,
+        profileRef.current.playerId,
       );
 
       setIsSearching(false);
@@ -1725,11 +2011,7 @@ export default function App() {
       setPeerVoiceStates({});
       setMessages([]);
       if (selfId) {
-        webrtcRef.current?.syncPeers(
-          selfId,
-          res.data.players.map((p) => p.id),
-          res.data.matchId,
-        );
+        syncRoomVoice(selfId, res.data);
       }
     });
   }, [localPlayerId, queueMode, selectedMazeDef, handleStartSoloRun, ensureIdentityThen]);
@@ -1741,12 +2023,13 @@ export default function App() {
         audioRef.current?.playUIClick();
         setLobbyError(null);
         setIsSearching(true);
-        const { displayName, colorIndex, characterId } = profileRef.current;
+        const { displayName, colorIndex, characterId, playerId } = profileRef.current;
         const res = await networkRef.current!.joinPrivateRoom(
           roomCode,
           displayName,
           colorIndex,
           characterId,
+          playerId,
         );
         setIsSearching(false);
         if (!res.ok || !res.data) {
@@ -1761,11 +2044,7 @@ export default function App() {
         setPeerVoiceStates({});
         setMessages([]);
         if (selfId) {
-          webrtcRef.current?.syncPeers(
-            selfId,
-            res.data.players.map((p) => p.id),
-            res.data.matchId,
-          );
+          syncRoomVoice(selfId, res.data);
         }
       });
     },
@@ -1775,13 +2054,15 @@ export default function App() {
   const verifyCoreAppResources = useCallback(
     async (onStep: (label: string, pct: number) => void) => {
       onStep('Loading Game...', 20);
-      const catalog = validateMazeCatalog([...MAZES]);
+      const catalog = validateMazeCatalog([...CATALOG_MAZES]);
       if (!catalog.valid) {
         throw new Error(catalog.errors[0] || 'Unable to load game mazes.');
       }
 
+      // The engine now arrives in its own async chunk, so allow slow mobile
+      // connections more time than the old in-main-bundle initialization needed.
       let waitedMs = 0;
-      while (!engineRef.current && waitedMs < 3000) {
+      while (!engineRef.current && waitedMs < 15000) {
         await new Promise((r) => window.setTimeout(r, 16));
         waitedMs += 16;
       }
@@ -2083,10 +2364,11 @@ export default function App() {
 
   const handleSelectLanternColor = useCallback(
     (lanternColor: LanternColorId) => {
+      if (!isLanternColorUnlocked(lanternColor, unlockBadges)) return;
       audioRef.current?.playUIClick();
       handleUpdateSettings({ ...settingsRef.current, lanternColor });
     },
-    [handleUpdateSettings],
+    [handleUpdateSettings, unlockBadges],
   );
 
   const handleChangeAmbientVolume = useCallback(
@@ -2136,12 +2418,14 @@ export default function App() {
   }, [handleUpdateSettings]);
 
   const handleDeployMarker = useCallback(() => {
+    triggerHaptic('selection');
     engineRef.current?.deployTrailMarker();
-  }, []);
+  }, [triggerHaptic]);
 
   const handleSendPing = useCallback(() => {
+    triggerHaptic('selection');
     engineRef.current?.sendCenterPing();
-  }, []);
+  }, [triggerHaptic]);
 
   const handleActivateSwitch = useCallback(() => {
     engineRef.current?.activateNearestSwitch();
@@ -2195,6 +2479,49 @@ export default function App() {
     audioRef.current?.playUIClick();
     webrtcRef.current?.togglePeerAllAudioMute(peerId);
   }, []);
+
+  const handleToggleBlockPlayer = useCallback(
+    (playerId: string) => {
+      const snapshot = matchRef.current;
+      const selfId = networkRef.current?.getSocketId() || '';
+      const target = snapshot?.players.find((p) => p.id === playerId);
+      if (!snapshot || !target || target.id === selfId) return;
+      audioRef.current?.playUIClick();
+      const currentlyBlocked = isBlockedPlayer(blockedPlayersRef.current, target, {
+        selfProfileId: profileRef.current.playerId,
+      });
+      const next = currentlyBlocked
+        ? removeBlockedPlayerForTarget(blockedPlayersRef.current, target)
+        : addBlockedPlayer(blockedPlayersRef.current, target);
+      applyBlockedPlayers(next);
+      setLobbyNotice(
+        currentlyBlocked
+          ? `Unblocked ${target.displayName}.`
+          : `Blocked ${target.displayName}. Their chat, callouts and voice are hidden on this device.`,
+      );
+      if (!currentlyBlocked) {
+        setReportTarget((prev) => (prev && prev.id === playerId ? null : prev));
+      }
+    },
+    [applyBlockedPlayers],
+  );
+
+  const handleUnblockPlayer = useCallback(
+    (key: string) => {
+      audioRef.current?.playUIClick();
+      const next = removeBlockedPlayer(blockedPlayersRef.current, key);
+      applyBlockedPlayers(next);
+      setLobbyNotice('Player unblocked.');
+    },
+    [applyBlockedPlayers],
+  );
+
+  const handleClearBlockedPlayers = useCallback(() => {
+    if (blockedPlayersRef.current.length === 0) return;
+    audioRef.current?.playUIClick();
+    applyBlockedPlayers([]);
+    setLobbyNotice('All players unblocked.');
+  }, [applyBlockedPlayers]);
 
   const handleReconnectVoice = useCallback(() => {
     audioRef.current?.unlockAndStartAmbient();
@@ -2320,11 +2647,6 @@ export default function App() {
       !showIntro &&
       !showOnboarding &&
       !match &&
-      !showSettings &&
-      !showMapDrawer &&
-      !showEndlessModal &&
-      !showIdentityModal &&
-      !showHandbook &&
       !tutorialDismissedLobby
     ) {
       tutorialContext = 'lobby';
@@ -2336,6 +2658,20 @@ export default function App() {
       tutorialContext = 'game';
     }
   }
+  // The tour stays mounted while another panel covers it, so the current step
+  // is preserved and resumes when the panel closes.
+  const tutorialPaused =
+    showSettings ||
+    showMapDrawer ||
+    showEndlessModal ||
+    showIdentityModal ||
+    showHandbook ||
+    showHudEditor ||
+    Boolean(briefing) ||
+    Boolean(featureTip) ||
+    Boolean(reportTarget) ||
+    paused ||
+    showRotateOverlay;
   const lobbyCoachHintsEnabled =
     settings.tutorialEnabled &&
     !showIntro &&
@@ -2427,6 +2763,8 @@ export default function App() {
               mutedChatPlayerIds={mutedChatPlayerIds}
               onToggleTextMute={toggleTextMute}
               onReportPlayer={(_id, name) => setReportTarget({ id: _id, name })}
+              blockedPlayerIds={blockedPlayerIds}
+              onToggleBlockPlayer={handleToggleBlockPlayer}
               onSelectMode={(m) => {
                 audioRef.current?.playUIClick();
                 setLobbyError(null);
@@ -2505,6 +2843,7 @@ export default function App() {
             mazes={collectionMazes}
             selectedMaze={selectedMazeDef}
             campaign={campaign}
+            stars={stars}
             completedProceduralIds={proceduralCompletions}
             allUnlocked={Boolean(matchRef.current) || queueMode === 'private'}
             canEdit={canEditLobbyMap}
@@ -2553,6 +2892,8 @@ export default function App() {
             micActive={voiceStatus.micStatus === 'active' && !voiceStatus.muted}
             speakerEnabled={voiceStatus.speakerEnabled}
             quickChatMacros={settings.quickChatMacros}
+            touchControlsMode={settings.touchControls}
+            unlockBadges={unlockBadges}
             onToggleLanternMode={handleToggleLanternMode}
             onSelectLanternColor={handleSelectLanternColor}
             onChangeAmbientVolume={handleChangeAmbientVolume}
@@ -2697,6 +3038,8 @@ export default function App() {
             recap={victoryInfo.recap}
             playerRecaps={victoryInfo.playerRecaps}
             firstWin={victoryInfo.firstWin}
+            relicTotal={victoryInfo.relicTotal}
+            relicCollected={victoryInfo.relicCollected}
             actionError={victoryActionError}
             isNewGhostPb={victoryInfo.isNewGhostPb}
             rivalStandings={victoryInfo.rivalStandings}
@@ -2742,6 +3085,7 @@ export default function App() {
           <TutorialOverlay
             device={tutorialDevice}
             context={tutorialContext}
+            paused={tutorialPaused}
             onClose={() => {
               audioRef.current?.playUIClick();
               markTutorialSeen();
@@ -2779,6 +3123,10 @@ export default function App() {
           <PlayerReportModal
             playerName={reportTarget.name}
             roomCode={match?.roomCode}
+            onSubmit={(reason) =>
+              networkRef.current?.reportPlayer(reportTarget.id, reason) ??
+              Promise.resolve({ ok: false, error: 'Not connected to multiplayer server.' })
+            }
             onClose={() => setReportTarget(null)}
           />
         )}
@@ -2817,6 +3165,7 @@ export default function App() {
               setGhostTargetMs(null);
               setProfile(resetProf);
               setCampaign(resetCamp);
+              setStars(resetStars());
               if (!matchRef.current) {
                 setSelectedMazeId(MAZES[0].id);
               }
@@ -2831,6 +3180,7 @@ export default function App() {
         {showSettings && (
           <SettingsScreen
             settings={settings}
+            isPlaying={screen === 'playing' && !paused}
             onUpdate={handleUpdateSettings}
             onTestMasterVolume={() => audioRef.current?.playMasterTestChime()}
             onOpenHudEditor={() => {
@@ -2848,12 +3198,27 @@ export default function App() {
             onClose={() => setShowSettings(false)}
             backupProfile={profile}
             backupCampaign={campaign}
+            backupStars={stars}
+            unlockBadges={unlockBadges}
+            blockedPlayers={blockedPlayers}
+            onUnblockPlayer={handleUnblockPlayer}
+            onClearBlockedPlayers={handleClearBlockedPlayers}
             onRestoreBackup={(restored) => {
               // Persist first, then mirror into React state and the 3D engine.
               saveProfile(restored.profile);
               saveCampaignProgress(restored.campaign);
+              // Older backups have no stars section; leave local stars alone then.
+              if (restored.hadStars) {
+                saveStars(restored.stars);
+                setStars(restored.stars);
+              }
               setProfile(restored.profile);
               setCampaign(restored.campaign);
+              // Older backups have no weekly section; leave the local streak alone then.
+              if (restored.weeklyChallenge) {
+                saveWeeklyChallenge(restored.weeklyChallenge);
+                setWeeklyStreak(restored.weeklyChallenge.streak);
+              }
               // A restored profile replaces the personal bests, so the old
               // ghost trace must not keep racing against the new progress.
               resetGhostTraces();
@@ -2914,6 +3279,7 @@ export default function App() {
                 royale: briefing.rules.royale,
               },
               hasBestRun: Boolean(loadGhostTrace(briefing.maze.id, briefing.rules.relicHunt)),
+              touch: tutorialDevice === 'touch',
             })}
             autoCloseMs={briefing.mode === 'squad' ? 12000 : undefined}
             onStart={() => {

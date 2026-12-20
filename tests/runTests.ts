@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { MiniIO } from '../server/runtime/MiniIO.ts';
 import { attachNodeWebSocketServer } from '../server/runtime/nodeWsAdapter.ts';
 import { GameSocket } from '../src/multiplayer/GameSocket.ts';
@@ -25,7 +25,7 @@ import {
   resolveStartPlazaCollision,
 } from '../shared/collision.ts';
 import { CELEBRATION_DURATION_SECONDS, MATCH_AUTO_RETURN_MS } from '../shared/celebration.ts';
-import { MAZES, getMazeById } from '../shared/mazeData/index.ts';
+import { CATALOG_MAZES, HERITAGE_MAZES, MAZES, getMazeById } from '../shared/mazeData/index.ts';
 import {
   DEFAULT_MAZE_RULES,
   GATE_INTRO_MS,
@@ -48,15 +48,38 @@ import type {
   ChatMessage,
   ClientToServerEvents,
   MatchRoomSnapshot,
+  MatchWorldState,
   MazeDefinition,
   QuickCalloutEvent,
   ServerToClientEvents,
+  TrailMarkerItem,
+  WorldPingItem,
 } from '../shared/types.ts';
 import {
   sanitizeChatMessage,
   sanitizeDisplayName,
+  sanitizeProfileId,
   sanitizeRoomCode,
 } from '../shared/validation.ts';
+import {
+  InMemoryReportStorage,
+  MAX_STORED_REPORTS,
+  REPORT_RETENTION_MS,
+  ReportService,
+  sanitizeReportReason,
+} from '../server/moderation/ReportStore.ts';
+import { verifyAdminAuthorization } from '../server/moderation/adminAuth.ts';
+import {
+  addBlockedPlayer,
+  blockedEntryKey,
+  getBlockedPlayerIds,
+  isBlockedPlayer,
+  loadBlockedPlayers,
+  removeBlockedPlayer,
+  removeBlockedPlayerForTarget,
+  saveBlockedPlayers,
+} from '../src/storage/BlockStorage.ts';
+import { filterWorldStateForBlockedPlayers } from '../src/utils/blockedContent.ts';
 import {
   MatchManager,
   MAX_PLAYERS_PER_MATCH,
@@ -157,13 +180,17 @@ import {
   saveGhostTraceIfPersonalBest,
 } from '../src/storage/GhostStorage.ts';
 import {
+  EMPTY_WEEKLY_RECORD,
   applyWeeklyCompletion,
   isPreviousIsoWeek,
   loadProceduralCompletions,
+  loadWeeklyChallenge,
   recordProceduralCompletion,
+  saveWeeklyChallenge,
   type WeeklyChallengeRecord,
 } from '../src/storage/ChallengeStorage.ts';
 import { computeUnlocks } from '../src/storage/UnlockStorage.ts';
+import { mazeOrderLabel, mazeRunLabel } from '../src/utils/mazeLabel.ts';
 import { buildInviteUrl, normalizeRoomCode } from '../src/utils/invite.ts';
 import {
   MAP_COLLECTION_TABS,
@@ -193,7 +220,12 @@ import {
   sanitizeLanternColor,
   sanitizeQuickChatMacros,
 } from '../src/storage/SettingsStorage.ts';
-import { buildStartBoardText, getStartBoardText, LOBBY_WELCOME_BOARD_TEXT } from '../shared/storyLevels.ts';
+import {
+  buildMazeBriefing,
+  buildStartBoardText,
+  getStartBoardText,
+  LOBBY_WELCOME_BOARD_TEXT,
+} from '../shared/storyLevels.ts';
 import { hasProfanity, maskProfanity } from '../shared/profanity.ts';
 import { buildPlayerReport } from '../src/ui/reportText.ts';
 import {
@@ -213,6 +245,55 @@ import {
   pushPageHistory,
   splitTextBySearchTokens,
 } from '../src/ui/handbookQuickRef.ts';
+import {
+  FOOTPRINT_LIFETIME_SEC,
+  MAX_FOOTPRINTS,
+} from '../src/game/FootprintTrail.ts';
+import {
+  quickRefBadgeClass,
+  renderQuickRefHighlightedText,
+} from '../src/ui/handbook/handbookRender.tsx';
+import {
+  STAR_STORAGE_KEY,
+  activeRelicTotalForMaze,
+  loadStars,
+  maxStarsForMaze,
+  maxStarsForMazeDefinition,
+  recordStars,
+  resetStars,
+  sanitizeStarMap,
+  starCountForRun,
+  starsForMaze,
+  totalStars,
+} from '../src/storage/StarStorage.ts';
+import {
+  getLanternColorRequirement,
+  getUnlockedLanternColors,
+  isLanternColorUnlocked,
+  sanitizeEquippedLanternColor,
+} from '../src/storage/UnlockStorage.ts';
+import {
+  HAPTIC_PATTERNS,
+  HapticsController,
+} from '../src/utils/haptics.ts';
+import {
+  ScreenWakeLockController,
+  type WakeLockDocumentLike,
+  type WakeLockLike,
+  type WakeLockSentinelLike,
+} from '../src/utils/wakeLock.ts';
+import {
+  DEFAULT_LANGUAGE,
+  ENGLISH_STRINGS,
+  SUPPORTED_LANGUAGES,
+  TAMIL_STRINGS,
+  getLanguage,
+  sanitizeLanguage,
+  setLanguage,
+  t,
+  translate,
+} from '../src/i18n/index.ts';
+import { TAMIL_HERITAGE_FACTS } from '../src/ui/handbook/HandbookPage7.tsx';
 
 let passed = 0;
 let failed = 0;
@@ -2223,7 +2304,9 @@ async function run(): Promise<void> {
     assert.ok(report.includes('2026-01-02T03:04:05.000Z'));
     assert.ok(report.includes('Reason: spam more'));
     assert.ok(!report.includes('<script>'));
-    assert.ok(report.includes('Reports are not stored'));
+    assert.ok(report.includes('stored for up to 30 days'));
+    assert.ok(report.includes(CONTACT_URL));
+    assert.ok(!report.includes('Reports are not stored'));
 
     const fallback = buildPlayerReport({ playerName: '', roomCode: undefined });
     assert.ok(fallback.includes('Explorer: Unknown explorer'));
@@ -2251,6 +2334,7 @@ async function run(): Promise<void> {
 
     const fromJson = importBackup(serializeBackup(backup));
     assert.deepEqual(fromJson.campaign.completedMapIds, fromCode.campaign.completedMapIds);
+    assert.equal(fromJson.hadStars, true);
 
     // Corrupt, truncated, wrong-version and oversized inputs are rejected.
     assert.throws(() => importBackup('not a backup at all'));
@@ -3772,6 +3856,78 @@ async function run(): Promise<void> {
     );
   });
 
+  await test('Phone Phase 1: tutorial pauses under panels, age choice is explicit, and touch copy has no keyboard keys', () => {
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const hudSource = readFileSync(new URL('../src/ui/GameHUD.tsx', import.meta.url), 'utf8');
+    const tutorialSource = readFileSync(new URL('../src/ui/TutorialOverlay.tsx', import.meta.url), 'utf8');
+    const onboardingSource = readFileSync(new URL('../src/ui/OnboardingModal.tsx', import.meta.url), 'utf8');
+    const introSource = readFileSync(new URL('../src/ui/IntroScreen.tsx', import.meta.url), 'utf8');
+
+    // Tutorial stays mounted with a paused flag while another panel is open.
+    assert.ok(
+      tutorialSource.includes('paused = false') && tutorialSource.includes('if (paused) return null;'),
+      'tutorial overlay hides itself while paused without unmounting',
+    );
+    assert.ok(
+      appSource.includes('const tutorialPaused =') &&
+        appSource.includes('paused={tutorialPaused}') &&
+        appSource.includes('Boolean(briefing)') &&
+        appSource.includes('Boolean(featureTip)') &&
+        appSource.includes('Boolean(reportTarget)'),
+      'App pauses the tutorial under briefing, feature tips, reports and other panels',
+    );
+    assert.ok(
+      appSource.includes("touch: tutorialDevice === 'touch'"),
+      'briefing receives the active input type',
+    );
+
+    // Gate countdown and coach hint are laid out in flow, not absolute overlays.
+    assert.ok(
+      !hudSource.includes('absolute inset-x-0 top-0 z-40 flex justify-center') &&
+        !hudSource.includes("top: 'calc(max(0.5rem, env(safe-area-inset-top)) + 2.75rem)'"),
+      'gate countdown and coach hint no longer float over the timer and compass',
+    );
+    assert.ok(
+      hudSource.includes("{touchActive ? 'Callout' : 'Callouts (C)'}") &&
+        hudSource.includes("{touchActive ? 'Chat' : 'Team Chat (T)'}") &&
+        hudSource.includes("{touchActive ? 'Flare' : 'Flare (Q)'}") &&
+        hudSource.includes("{touchActive ? 'Ping' : 'Ping (V)'}") &&
+        hudSource.includes('!touchActive && (') &&
+        !hudSource.includes('G / B Lantern'),
+      'HUD labels and switch prompts drop keyboard keys on touch devices',
+    );
+
+    // Age group starts unselected and must be chosen before continuing.
+    assert.ok(
+      onboardingSource.includes('useState<AgeGroup | null>(null)') &&
+        !onboardingSource.includes("useState<AgeGroup>('under_13')") &&
+        onboardingSource.includes('AGE_GROUP_ERROR') &&
+        onboardingSource.includes('if (!ageGroup)'),
+      'onboarding does not preselect an age group',
+    );
+    assert.ok(
+      onboardingSource.includes('agreementText(ageGroup)') &&
+        onboardingSource.includes("return `${base}.`;"),
+      'agreement copy handles no age selection',
+    );
+    assert.ok(
+      introSource.length < 4000 && introSource.includes('onSkip') && introSource.includes('onContinue'),
+      'intro stays short while keeping skip and continue actions',
+    );
+
+    // Briefing tips adapt to touch input.
+    const maze = MAZES[0];
+    const rules = { ghost: false, marble: false, royale: false };
+    const touchBriefing = buildMazeBriefing(maze, { mode: 'solo', rules, touch: true });
+    const desktopBriefing = buildMazeBriefing(maze, { mode: 'solo', rules });
+    assert.ok(touchBriefing.tips.some((tip) => tip.includes('Tap')), 'touch briefing uses tap wording');
+    assert.ok(
+      !touchBriefing.tips.some((tip) => /\bPress\b|\[[A-Z]\]/.test(tip)),
+      'touch briefing has no keyboard shortcuts',
+    );
+    assert.ok(desktopBriefing.tips.some((tip) => tip.includes('Press')), 'desktop briefing keeps keyboard tips');
+  });
+
   await test('App updates bypass stale caches and are detected automatically', () => {
     assert.equal(parseBuildId({buildId: ' build-1 '}), 'build-1');
     assert.equal(parseBuildId({buildId: ''}), null);
@@ -3859,6 +4015,23 @@ async function run(): Promise<void> {
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { version: string };
     assert.equal(GAME_VERSION, pkg.version, 'version must match package.json');
+    const androidGradle = readFileSync(
+      new URL('../android/app/build.gradle', import.meta.url),
+      'utf8',
+    );
+    const versionName = androidGradle.match(/versionName\s+"([^"]+)"/)?.[1];
+    const versionCode = androidGradle.match(/versionCode\s+(\d+)/)?.[1];
+    assert.equal(versionName, pkg.version, 'Android versionName must match package.json');
+    assert.ok(versionCode && Number(versionCode) > 0, 'Android versionCode is a positive integer');
+    const androidVariables = readFileSync(
+      new URL('../android/variables.gradle', import.meta.url),
+      'utf8',
+    );
+    assert.match(androidVariables, /minSdkVersion\s*=\s*26\b/);
+    assert.ok(
+      Number(androidVariables.match(/targetSdkVersion\s*=\s*(\d+)/)?.[1]) >= 36,
+      'Android targetSdk must satisfy the Play API 36+ requirement',
+    );
     assert.match(RELEASE_DATE_ISO, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(SHORT_DESCRIPTION.length <= 80, 'Play Store short description fits 80 chars');
     assert.ok(SHORT_DESCRIPTION.length > 20);
@@ -3887,6 +4060,1047 @@ async function run(): Promise<void> {
       readFileSync(new URL('../public/og-image.png', import.meta.url)).length > 20_000,
       'social image exists',
     );
+  });
+
+  // Phase 2: server-side reports, moderation auth, persistent local blocks.
+  await test('ReportService stores sanitized reports, validates statuses and expires them after 30 days', async () => {
+    let now = 1_700_000_000_000;
+    const service = new ReportService(new InMemoryReportStorage(), () => now);
+
+    assert.equal(sanitizeReportReason(123).valid, false);
+    assert.equal(sanitizeReportReason('a'.repeat(400)).value.length, 300);
+    assert.ok(!sanitizeReportReason('bad\u202E<script>\ntext').value.includes('<'));
+    assert.ok(!sanitizeReportReason('bad\u202E<script>\ntext').value.includes('\u202E'));
+
+    const create = await service.createReport({
+      matchId: 'match-1',
+      roomCode: 'ABC123',
+      reason: '  spam\n<script> alert(1)  ',
+      reporter: { profileId: 'exp-1111aaaa', displayName: 'Reporter' },
+      target: { profileId: 'EXP-2222BBBB', displayName: 'Target' },
+    });
+    assert.equal(create.ok, true);
+    assert.ok(create.data?.reportId.startsWith('rep_'));
+    assert.equal(create.data?.createdAt, now);
+    assert.equal(create.data?.expiresAt, now + REPORT_RETENTION_MS);
+
+    const stored = await service.getReport(create.data!.reportId);
+    assert.ok(stored);
+    assert.equal(stored!.status, 'open');
+    assert.equal(stored!.reason, 'spam script alert(1)');
+    assert.equal(stored!.reporter.profileId, 'EXP-1111AAAA');
+    assert.equal(stored!.target.profileId, 'EXP-2222BBBB');
+    assert.equal(stored!.target.displayName, 'Target');
+    const recordKeys = [
+      ...Object.keys(stored!),
+      ...Object.keys(stored!.reporter),
+      ...Object.keys(stored!.target),
+    ];
+    assert.ok(
+      !recordKeys.some((k) => /(^|_)(ip|socket|voice)/i.test(k)),
+      'no IP, socket id or voice fields in a report',
+    );
+    assert.ok(!('ip' in (stored! as unknown as Record<string, unknown>)));
+    assert.ok(!('socketId' in (stored! as unknown as Record<string, unknown>)));
+
+    const badStatus = await service.updateReport(create.data!.reportId, { status: 'deleted' });
+    assert.equal(badStatus.ok, false);
+    assert.equal(badStatus.code, 'INVALID_STATUS');
+    assert.equal((await service.updateReport('rep_missing', { status: 'reviewed' })).code, 'NOT_FOUND');
+    assert.equal(await service.getReport('../../other'), null);
+
+    const updated = await service.updateReport(create.data!.reportId, {
+      status: 'actioned',
+      moderatorNote: 'Confirmed <spam>',
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.data?.status, 'actioned');
+    assert.equal(updated.data?.moderatorNote, 'Confirmed spam');
+    assert.equal(updated.data?.reviewedAt, now);
+    assert.equal(updated.data?.updatedAt, now);
+
+    const listed = await service.listReports({ status: 'actioned' });
+    assert.equal(listed.data?.length, 1);
+    assert.equal((await service.listReports({ status: 'open' })).data?.length, 0);
+    assert.equal((await service.listReports({ status: 'bogus' })).ok, false);
+
+    now += REPORT_RETENTION_MS + 1;
+    assert.equal(await service.getReport(create.data!.reportId), null);
+    assert.equal((await service.listReports()).data?.length, 0);
+    assert.equal(await service.deleteReport(create.data!.reportId), false);
+  });
+
+  await test('Report queue is capped at 200 and drops the oldest report first', async () => {
+    let now = 1_700_000_000_000;
+    const service = new ReportService(new InMemoryReportStorage(), () => now);
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_STORED_REPORTS + 3; i += 1) {
+      now += 1;
+      const res = await service.createReport({
+        matchId: `m-${i}`,
+        reason: `report ${i}`,
+        reporter: { displayName: 'Reporter' },
+        target: { displayName: 'Target' },
+      });
+      assert.equal(res.ok, true);
+      ids.push(res.data!.reportId);
+    }
+    const all = await service.listReports({ limit: 500 });
+    assert.equal(all.data?.length, MAX_STORED_REPORTS);
+    assert.equal(await service.getReport(ids[0]), null, 'oldest report evicted');
+    assert.equal(await service.getReport(ids[1]), null, 'second oldest evicted');
+    assert.equal(await service.getReport(ids[2]), null, 'third oldest evicted');
+    assert.ok(await service.getReport(ids[3]), 'newer reports kept');
+    assert.ok(await service.getReport(ids[ids.length - 1]), 'newest report kept');
+    assert.equal(all.data![0].matchId, `m-${ids.length - 1}`, 'newest first');
+  });
+
+  await test('MatchManager sanitizes profile ids and report context comes from the same room', () => {
+    const mm = new MatchManager();
+    assert.equal(sanitizeProfileId('exp-1234abcd'), 'EXP-1234ABCD');
+    assert.equal(sanitizeProfileId('not-an-id'), undefined);
+    assert.equal(sanitizeProfileId('<script>'), undefined);
+
+    const room = mm.createPrivateMatch(
+      'host',
+      'maze_001',
+      'HostOne',
+      0,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'exp-aaaa1111',
+    );
+    assert.ok(room.ok);
+    assert.equal(room.data!.players[0].profileId, 'EXP-AAAA1111');
+    const code = room.data!.roomCode!;
+    const joined = mm.joinPrivateMatch(
+      'guest',
+      code,
+      'GuestTwo',
+      1,
+      undefined,
+      undefined,
+      'exp-bbbb2222',
+    );
+    assert.ok(joined.ok);
+    assert.equal(joined.data!.players.find((p) => p.id === 'guest')!.profileId, 'EXP-BBBB2222');
+
+    // Invalid ids are omitted, never stored raw.
+    const badJoin = mm.joinPrivateMatch('guest2', code, 'GuestThree', 2, undefined, undefined, 'bad id');
+    assert.ok(badJoin.ok);
+    assert.equal(badJoin.data!.players.find((p) => p.id === 'guest2')!.profileId, undefined);
+
+    const ctx = mm.getReportContext('host', 'guest');
+    assert.equal(ctx.ok, true);
+    assert.equal(ctx.data?.roomCode, code);
+    assert.equal(ctx.data?.reporter.displayName, 'HostOne');
+    assert.equal(ctx.data?.reporter.profileId, 'EXP-AAAA1111');
+    assert.equal(ctx.data?.target.displayName, 'GuestTwo');
+    assert.equal(ctx.data?.target.profileId, 'EXP-BBBB2222');
+
+    assert.equal(mm.getReportContext('host', 'host').ok, false);
+    assert.equal(mm.getReportContext('host', 'nobody').code, 'PLAYER_NOT_FOUND');
+    assert.equal(mm.getReportContext('outsider', 'guest').code, 'NOT_IN_MATCH');
+    assert.equal(mm.getReportContext('host', '').ok, false);
+  });
+
+  await test('Socket report handler saves a same-room report and rate-limits abuse', async () => {
+    const server = http.createServer();
+    const io = new MiniIO<ClientToServerEvents, ServerToClientEvents>();
+    attachNodeWebSocketServer(io, server, '/ws');
+    const mm = new MatchManager();
+    const reports = new ReportService(new InMemoryReportStorage());
+    registerSocketHandlers(io, mm, reports);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const clients: GameSocket<ServerToClientEvents, ClientToServerEvents>[] = [];
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const c = new GameSocket<ServerToClientEvents, ClientToServerEvents>(url);
+        await new Promise<void>((resolve) => c.on('connect', resolve));
+        clients.push(c);
+      }
+      const [host, guest] = clients;
+      const createAck = await new Promise<{ ok: boolean; data?: MatchRoomSnapshot }>((resolve) =>
+        host.emit(
+          'lobby:createPrivate',
+          {
+            mazeId: 'maze_001',
+            displayName: 'HostOne',
+            colorIndex: 0,
+            profileId: 'EXP-HOST1111',
+          },
+          (res) => resolve(res),
+        ),
+      );
+      assert.equal(createAck.ok, true);
+      const code = createAck.data!.roomCode!;
+      const joinAck = await new Promise<{ ok: boolean }>((resolve) =>
+        guest.emit(
+          'lobby:joinPrivate',
+          {
+            roomCode: code,
+            displayName: 'GuestTwo',
+            colorIndex: 1,
+            profileId: 'EXP-GUEST22',
+          },
+          (res) => resolve(res),
+        ),
+      );
+      assert.equal(joinAck.ok, true);
+      const guestId = guest.id!;
+
+      const send = (targetPlayerId: string, reason?: string) =>
+        new Promise<{ ok: boolean; code?: string; data?: { reportId: string } }>((resolve) =>
+          host.emit('moderation:reportPlayer', { targetPlayerId, reason }, (res) => resolve(res)),
+        );
+
+      const okRes = await send(guestId, 'rude\n<script>');
+      assert.equal(okRes.ok, true);
+      assert.ok(okRes.data?.reportId.startsWith('rep_'));
+      const saved = await reports.getReport(okRes.data!.reportId);
+      assert.ok(saved);
+      assert.equal(saved!.reporter.displayName, 'HostOne');
+      assert.equal(saved!.reporter.profileId, 'EXP-HOST1111');
+      assert.equal(saved!.target.displayName, 'GuestTwo');
+      assert.equal(saved!.target.profileId, 'EXP-GUEST22');
+      assert.equal(saved!.roomCode, code);
+      assert.equal(saved!.reason, 'rude script');
+
+      const selfReport = await send(host.id!, 'me');
+      assert.equal(selfReport.ok, false);
+      assert.equal(selfReport.code, 'INVALID_TARGET');
+      const missing = await send('not-in-room', 'x');
+      assert.equal(missing.ok, false);
+      assert.equal(missing.code, 'PLAYER_NOT_FOUND');
+
+      // Every report request counts toward the 4/minute budget, including the
+      // rejected self/missing targets above; one more valid report fits.
+      assert.equal((await send(guestId, 'again 0')).ok, true);
+      const limited = await send(guestId, 'one too many');
+      const limitedAgain = await send(guestId, 'another too many');
+      assert.equal(limited.ok, false);
+      assert.equal(limited.code, 'RATE_LIMITED');
+      assert.equal(limitedAgain.code, 'RATE_LIMITED');
+    } finally {
+      clients.forEach((c) => c.disconnect());
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  await test('Moderation admin bearer auth is constant-time and fails closed when unset', async () => {
+    assert.equal(await verifyAdminAuthorization('Bearer s3cret-token', 's3cret-token'), 'ok');
+    assert.equal(await verifyAdminAuthorization('bearer s3cret-token', 's3cret-token'), 'ok');
+    assert.equal(await verifyAdminAuthorization('Bearer wrong', 's3cret-token'), 'unauthorized');
+    assert.equal(await verifyAdminAuthorization('Bearer ', 's3cret-token'), 'unauthorized');
+    assert.equal(await verifyAdminAuthorization(null, 's3cret-token'), 'unauthorized');
+    assert.equal(await verifyAdminAuthorization('Basic abc', 's3cret-token'), 'unauthorized');
+    assert.equal(await verifyAdminAuthorization('Bearer s3cret-token', ''), 'unconfigured');
+    assert.equal(await verifyAdminAuthorization('Bearer s3cret-token', undefined), 'unconfigured');
+
+    const workerSource = readFileSync(new URL('../worker/src/index.ts', import.meta.url), 'utf8');
+    assert.ok(workerSource.includes("'/moderation/reports'"));
+    assert.ok(workerSource.includes('REPORT_ADMIN_TOKEN'));
+    assert.ok(workerSource.includes('verifyAdminAuthorization'));
+    assert.ok(workerSource.includes("'Cache-Control', 'no-store'") || workerSource.includes("'Cache-Control': 'no-store'"));
+    const wrangler = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+    assert.ok(wrangler.includes('"/moderation/*"'), 'moderation routes are handled by the Worker');
+    assert.ok(wrangler.includes('new_sqlite_classes = ["GameHub"]'), 'DO stays on the free SQLite backend');
+  });
+
+  await test('Persistent block list matches by profile id with name fallback and survives storage round-trips', () => {
+    const storage = createMemoryStorage();
+    let entries = loadBlockedPlayers(storage);
+    assert.equal(entries.length, 0);
+
+    entries = addBlockedPlayer(entries, { profileId: 'exp-aaaa1111', displayName: 'Mallory' }, 100);
+    assert.equal(entries.length, 1);
+    assert.equal(blockedEntryKey(entries[0]), 'id:EXP-AAAA1111');
+    assert.equal(isBlockedPlayer(entries, { profileId: 'EXP-AAAA1111', displayName: 'Renamed' }), true);
+    assert.equal(
+      isBlockedPlayer(entries, { profileId: 'EXP-OTHER999', displayName: 'Mallory' }),
+      false,
+      'a different profile id with the same name is not hidden',
+    );
+    assert.equal(isBlockedPlayer(entries, { displayName: 'Mallory' }), true, 'name fallback');
+    assert.equal(isBlockedPlayer(entries, { displayName: 'mallory' }), true, 'case-insensitive fallback');
+    assert.equal(
+      isBlockedPlayer(entries, { profileId: 'EXP-AAAA1111', displayName: 'Mallory' }, { selfProfileId: 'EXP-AAAA1111' }),
+      false,
+      'your own profile is never blocked',
+    );
+
+    // Name-only blocks hide by name until the profile id is known.
+    let nameOnly = addBlockedPlayer([], { displayName: 'Eve' }, 200);
+    assert.equal(blockedEntryKey(nameOnly[0]), 'name:eve');
+    assert.equal(isBlockedPlayer(nameOnly, { displayName: 'EVE' }), true);
+    assert.equal(isBlockedPlayer(nameOnly, { profileId: 'EXP-EVE12345', displayName: 'Eve' }), true);
+
+    // A later profile-id block replaces the old name-only entry for that name.
+    entries = addBlockedPlayer(entries, { profileId: 'EXP-EVE12345', displayName: 'Eve' }, 300);
+    assert.equal(entries.length, 2);
+    entries = addBlockedPlayer(entries, { profileId: 'EXP-EVE12345', displayName: 'EveRenamed' }, 301);
+    assert.equal(entries.length, 2, 're-blocking updates in place');
+    assert.equal(isBlockedPlayer(entries, { profileId: 'EXP-EVE12345', displayName: 'whatever' }), true);
+
+    saveBlockedPlayers(entries, storage);
+    const loaded = loadBlockedPlayers(storage);
+    assert.deepEqual(loaded, entries);
+
+    // Unblocking a target removes whichever form matched it.
+    const withoutEve = removeBlockedPlayerForTarget(loaded, {
+      profileId: 'EXP-EVE12345',
+      displayName: 'EveRenamed',
+    });
+    assert.equal(withoutEve.length, 1);
+    assert.equal(isBlockedPlayer(withoutEve, { profileId: 'EXP-EVE12345', displayName: 'Eve' }), false);
+    assert.equal(removeBlockedPlayer(withoutEve, blockedEntryKey(withoutEve[0])).length, 0);
+
+    // Room helper maps blocked entries to player ids.
+    const players = [
+      { id: 'p1', profileId: 'EXP-AAAA1111', displayName: 'Mallory' },
+      { id: 'p2', profileId: 'EXP-SAFE9999', displayName: 'Mallory' },
+      { id: 'p3', displayName: 'Mallory' },
+      { id: 'p4', profileId: 'EXP-SELF0000', displayName: 'Me' },
+    ];
+    assert.deepEqual(
+      getBlockedPlayerIds(players, [entries[0]], 'EXP-SELF0000'),
+      ['p1', 'p3'],
+    );
+
+    // Malformed or hostile stored data is ignored safely.
+    storage.setItem('labyrinth_blocked_players_v1', '{broken');
+    assert.deepEqual(loadBlockedPlayers(storage), []);
+    storage.setItem(
+      'labyrinth_blocked_players_v1',
+      JSON.stringify([
+        null,
+        { profileId: 'bad id', displayName: '<script>\nBob', blockedAt: 'x' },
+        { displayName: '' },
+        { profileId: 'exp-1234abcd', displayName: 'Ok', blockedAt: 5 },
+      ]),
+    );
+    const cleaned = loadBlockedPlayers(storage);
+    assert.equal(cleaned.length, 2);
+    assert.ok(cleaned.every((e) => !e.displayName.includes('<')));
+    assert.equal(cleaned.find((e) => e.profileId === 'EXP-1234ABCD')?.displayName, 'Ok');
+
+    // Cap never grows without bound.
+    let many: ReturnType<typeof loadBlockedPlayers> = [];
+    for (let i = 0; i < 120; i += 1) {
+      many = addBlockedPlayer(many, { profileId: `EXP-${String(i).padStart(8, '0')}`, displayName: `P${i}` }, i);
+    }
+    assert.equal(many.length, 100);
+    assert.equal(isBlockedPlayer(many, { profileId: 'EXP-00000000' }), false);
+    assert.equal(isBlockedPlayer(many, { profileId: 'EXP-00000119' }), true);
+
+    // WebRTC manager refuses to create/accept connections to blocked peers.
+    const rtc = new WebRTCManager(
+      { sendVoiceState: () => undefined } as unknown as NetworkClient,
+      null,
+      () => undefined,
+    );
+    rtc.setBlockedPeers(['peer-a']);
+    assert.equal(rtc.isPeerBlocked('peer-a'), true);
+    assert.equal(rtc.isPeerBlocked('peer-b'), false);
+    rtc.setBlockedPeers([]);
+    assert.equal(rtc.isPeerBlocked('peer-a'), false);
+  });
+
+  await test('Blocked players cannot draw attention through world pings or trail markers', () => {
+    const marker = (ownerId: string): TrailMarkerItem => ({
+      id: `marker-${ownerId}`,
+      ownerId,
+      ownerName: ownerId,
+      colorIndex: 0,
+      kind: 'flare',
+      position: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 0, z: 1 },
+      createdAt: 1,
+      expiresAt: 2,
+    });
+    const ping = (ownerId: string): WorldPingItem => ({
+      id: `ping-${ownerId}`,
+      ownerId,
+      ownerName: ownerId,
+      colorIndex: 0,
+      position: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 0, z: 1 },
+      label: 'Look here',
+      targetKind: 'wall',
+      createdAt: 1,
+      expiresAt: 2,
+    });
+    const state: MatchWorldState = {
+      collectedRelicIds: [],
+      relicCollectors: {},
+      activePlateIds: [],
+      activeSwitchIds: [],
+      openGateIds: [],
+      exitUnlocked: false,
+      markers: [marker('p1'), marker('p2')],
+      pings: [ping('p1'), ping('p3')],
+    };
+    const filtered = filterWorldStateForBlockedPlayers(state, ['p1']);
+    assert.deepEqual(filtered.markers.map((m) => m.ownerId), ['p2']);
+    assert.deepEqual(filtered.pings.map((p) => p.ownerId), ['p3']);
+    assert.equal(filtered.exitUnlocked, false);
+    assert.equal(
+      filterWorldStateForBlockedPlayers(state, []),
+      state,
+      'no blocked players returns the same state',
+    );
+  });
+
+  await test('Legal copy discloses report storage, profile ids and persistent blocks', () => {
+    const privacy = LEGAL_DOCS.find((d) => d.id === 'privacy')!;
+    const safety = LEGAL_DOCS.find((d) => d.id === 'safety')!;
+    const terms = LEGAL_DOCS.find((d) => d.id === 'terms')!;
+    const privacyText = JSON.stringify(privacy);
+    const safetyText = JSON.stringify(safety);
+    const termsText = JSON.stringify(terms);
+    assert.ok(privacyText.includes('Reports and moderation'));
+    assert.ok(privacyText.includes('up to 30 days'));
+    assert.ok(privacyText.includes('200 reports'));
+    assert.ok(privacyText.includes('blocked players list'));
+    assert.ok(privacyText.includes('random local player ID'));
+    assert.ok(!/never stored|not sent to or stored/i.test(privacyText));
+    assert.ok(safetyText.includes('block them'));
+    assert.ok(safetyText.includes('up to 30 days'));
+    assert.ok(safetyText.includes('Blocked players are saved only on your device'));
+    assert.ok(termsText.includes('review player reports'));
+    assert.ok(TERMS_VERSION >= '2026-12-18');
+  });
+
+  await test('Phase 3 split keeps heavy engine modules and handbook pages in lazy chunks', () => {
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    for (const [modulePath, binding] of [
+      ['audio/AudioManager.ts', 'AudioManager'],
+      ['communication/WebRTCManager.ts', 'WebRTCManager'],
+      ['game/GameEngine.ts', 'GameEngine'],
+      ['multiplayer/NetworkClient.ts', 'NetworkClient'],
+    ]) {
+      assert.ok(
+        appSource.includes(`import('./${modulePath}')`),
+        `App lazily imports ${modulePath}`,
+      );
+      assert.ok(
+        !appSource.includes(`import { ${binding}`),
+        `App keeps ${binding} out of the main chunk`,
+      );
+    }
+
+    const handbookSource = readFileSync(
+      new URL('../src/ui/SurvivalHandbookModal.tsx', import.meta.url),
+      'utf8',
+    );
+    for (let page = 0; page < 8; page += 1) {
+      assert.ok(
+        handbookSource.includes(`import('./handbook/HandbookPage${page}.tsx')`),
+        `handbook page ${page} is a dynamic import`,
+      );
+      assert.ok(
+        handbookSource.includes(`lazy(loadHandbookPage${page})`),
+        `handbook page ${page} uses React.lazy`,
+      );
+      const pageSource = readFileSync(
+        new URL(`../src/ui/handbook/HandbookPage${page}.tsx`, import.meta.url),
+        'utf8',
+      );
+      assert.ok(
+        pageSource.includes('export default function HandbookPage'),
+        `handbook page ${page} has its own default component`,
+      );
+    }
+    assert.ok(handbookSource.includes('HANDBOOK_PAGE_LOADERS'));
+    assert.ok(
+      !handbookSource.includes('Expedition Pack & Gear Slots') &&
+        !handbookSource.includes('Field Manual: Movement & Key Controls') &&
+        !handbookSource.includes('Quick-Reference Control Sheet'),
+      'page bodies are no longer inlined in the handbook shell',
+    );
+
+    const engineSource = readFileSync(
+      new URL('../src/game/GameEngine.ts', import.meta.url),
+      'utf8',
+    );
+    assert.ok(engineSource.includes("import { FootprintTrail } from './FootprintTrail.ts'"));
+    assert.ok(engineSource.includes('this.footprintTrail.update(dt, this.paused)'));
+    assert.equal(MAX_FOOTPRINTS, 140);
+    assert.equal(FOOTPRINT_LIFETIME_SEC, 12);
+
+    const viteSource = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
+    assert.ok(viteSource.includes("if (path.includes('/node_modules/three/')) return 'three'"));
+    assert.ok(
+      viteSource.includes('/node_modules/react/') &&
+        viteSource.includes("return 'react';"),
+      'vendor chunks stay split from app code',
+    );
+  });
+
+  await test('Handbook render helpers map quick-ref accents and highlight text safely', () => {
+    const gold = quickRefBadgeClass('gold');
+    const ember = quickRefBadgeClass('ember');
+    const fallback = quickRefBadgeClass();
+    assert.notEqual(gold, ember);
+    assert.notEqual(gold, fallback);
+    assert.notEqual(ember, fallback);
+    assert.ok(gold.includes('text-[#f4c55b]'));
+    assert.ok(ember.includes('text-[#f7b08a]'));
+    assert.ok(fallback.includes('text-[#f2ece1]'));
+
+    assert.equal(renderQuickRefHighlightedText('Walk / Strafe', ''), 'Walk / Strafe');
+    const highlighted = renderQuickRefHighlightedText('Run / Sprint (7.1 m/s)', 'sprint');
+    assert.ok(Array.isArray(highlighted), 'non-empty query returns highlight segments');
+    assert.ok(highlighted.length > 1, 'matched token is split from surrounding text');
+  });
+
+  await test('Phase 4 settings sanitize language, vibration and wake-lock defaults', () => {
+    assert.equal(DEFAULT_SETTINGS.language, 'en');
+    assert.equal(DEFAULT_SETTINGS.vibration, true);
+    assert.equal(DEFAULT_SETTINGS.keepScreenAwake, true);
+
+    const storage = createMemoryStorage();
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ vibration: 'yes', keepScreenAwake: 0, language: 'fr', lanternColor: 'moss' }),
+    );
+    const cleaned = loadSettings(storage);
+    assert.equal(cleaned.vibration, true);
+    assert.equal(cleaned.keepScreenAwake, true);
+    assert.equal(cleaned.language, 'en');
+    assert.equal(cleaned.lanternColor, 'moss');
+
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ vibration: false, keepScreenAwake: false, language: 'ta' }),
+    );
+    const chosen = loadSettings(storage);
+    assert.equal(chosen.vibration, false);
+    assert.equal(chosen.keepScreenAwake, false);
+    assert.equal(chosen.language, 'ta');
+  });
+
+  await test('Star ratings: escape + par time + relic, bounded by relic presence', () => {
+    assert.equal(maxStarsForMaze(0), 2);
+    assert.equal(maxStarsForMaze(1), 3);
+    assert.equal(starCountForRun(-1, undefined), 0);
+    assert.equal(starCountForRun(1000, undefined), 1);
+    const par = { gold: 30_000, silver: 45_000, bronze: 60_000 };
+
+    // No relic in the level: maximum is 2 stars (escape + beat par).
+    assert.equal(starCountForRun(20_000, par, 0, 0), 2);
+    assert.equal(starCountForRun(30_000, par, 0, 0), 2);
+    assert.equal(starCountForRun(30_001, par, 0, 0), 1);
+    assert.equal(starCountForRun(45_000, par, 0, 0), 1);
+
+    // Relic present but missed: escape alone (1★) or escape + par (2★).
+    assert.equal(starCountForRun(20_000, par, 2, 0), 2);
+    assert.equal(starCountForRun(30_001, par, 2, 0), 1);
+    assert.equal(starCountForRun(20_000, par, 2, 1), 2);
+    assert.equal(starCountForRun(30_001, par, 2, 1), 1);
+
+    // Relic collected on top of escape + par earns the third star.
+    assert.equal(starCountForRun(20_000, par, 2, 2), 3);
+    assert.equal(starCountForRun(30_000, par, 2, 2), 3);
+    assert.equal(starCountForRun(30_001, par, 2, 2), 2);
+    assert.equal(starCountForRun(45_000, par, 2, 2), 2);
+    assert.equal(starCountForRun(Number.NaN, par, 2, 2), 0);
+
+    const storage = createMemoryStorage();
+    const relicMaze = MAZES.find((maze) => maze.story?.rules.marble)!;
+    const relicCount = activeRelicTotalForMaze(relicMaze);
+    assert.ok(relicCount > 0, 'a marble-rule story level has active relics');
+    assert.equal(maxStarsForMazeDefinition(relicMaze), 3);
+    const goldTime = relicMaze.parTimesMs!.gold;
+
+    const first = recordStars({}, relicMaze.id, goldTime, storage, {
+      relicCollected: relicCount,
+    });
+    assert.equal(first.earned, 3);
+    assert.equal(first.improved, true);
+    assert.equal(first.stars[relicMaze.id], 3);
+    assert.deepEqual(loadStars(storage), { [relicMaze.id]: 3 });
+
+    // Slower later run never removes the best rating, but reflects the new rule.
+    const slower = recordStars(first.stars, relicMaze.id, goldTime + 400_000, storage, {
+      relicCollected: relicCount,
+    });
+    assert.equal(slower.improved, false);
+    assert.equal(slower.earned, 2);
+    assert.equal(slower.stars[relicMaze.id], 3);
+    assert.equal(starsForMaze(loadStars(storage), relicMaze.id), 3);
+    assert.equal(totalStars(loadStars(storage)), 3);
+
+    // Relic-less story levels cap at 2 stars, even if old data claimed 3.
+    const noRelicMaze = MAZES.find((maze) => !maze.story?.rules.marble)!;
+    assert.equal(activeRelicTotalForMaze(noRelicMaze), 0);
+    assert.equal(maxStarsForMazeDefinition(noRelicMaze), 2);
+    const noRelicBest = recordStars(
+      {},
+      noRelicMaze.id,
+      noRelicMaze.parTimesMs!.gold - 1,
+      storage,
+      { relicCollected: noRelicMaze.relics?.length ?? 0 },
+    );
+    assert.equal(noRelicBest.earned, 2);
+    assert.deepEqual(
+      sanitizeStarMap({ [noRelicMaze.id]: 3, [relicMaze.id]: 3 }),
+      { [noRelicMaze.id]: 2, [relicMaze.id]: 3 },
+      'legacy 3-star values on relic-less levels are clamped to 2',
+    );
+
+    // Heritage levels have active relics, so 3 stars are possible there.
+    const heritage = HERITAGE_MAZES[0];
+    const heritageRelics = activeRelicTotalForMaze(heritage);
+    assert.ok(heritageRelics > 0);
+    assert.equal(maxStarsForMazeDefinition(heritage), 3);
+    const heritageRun = recordStars({}, heritage.id, heritage.parTimesMs!.gold - 1, storage, {
+      relicCollected: heritageRelics,
+    });
+    assert.equal(heritageRun.earned, 3);
+    assert.equal(starsForMaze(loadStars(storage), heritage.id), 3);
+
+    // Unknown/procedural ids are ignored; stored junk is sanitized.
+    const unknown = recordStars(first.stars, 'daily_not_a_maze', 1000, storage);
+    assert.equal(unknown.earned, 0);
+    assert.equal(unknown.improved, false);
+    assert.deepEqual(sanitizeStarMap({ [relicMaze.id]: 9, '../evil': 3, other: 2 }), {});
+    storage.setItem(STAR_STORAGE_KEY, '{broken json');
+    assert.deepEqual(loadStars(storage), {});
+    assert.deepEqual(resetStars(storage), {});
+  });
+
+  await test('Tamil Heritage collection: playable catalog, tab, labels and star rules', () => {
+    assert.equal(HERITAGE_MAZES.length, 3);
+    assert.equal(MAZES.length, 30, 'story campaign stays exactly 30 levels');
+    assert.equal(CATALOG_MAZES.length, 33);
+    const result = validateMazeCatalog([...CATALOG_MAZES]);
+    assert.equal(result.valid, true, result.errors.join('; '));
+    for (const maze of HERITAGE_MAZES) {
+      assert.equal(maze.region, 'Tamil Heritage');
+      assert.equal(maze.story, undefined);
+      assert.ok((maze.relics?.length ?? 0) > 0, `${maze.id} has active relics`);
+      assert.ok((maze.parTimesMs?.gold ?? 0) > 0, `${maze.id} has par times`);
+      assert.equal(getMazeById(maze.id)?.id, maze.id);
+      assert.ok(validateMazeCatalog([...CATALOG_MAZES]) && validateMazeDefinition(maze).valid);
+    }
+    assert.equal(mazeOrderLabel(HERITAGE_MAZES[0]), 'Heritage 01');
+    assert.equal(mazeRunLabel(HERITAGE_MAZES[0]), 'Tamil Heritage');
+
+    const daily = generateProceduralMaze(getDailyMazeParams(new Date('2026-12-16T12:00:00Z')));
+    const weekly = generateProceduralMaze(getWeeklyMazeParams(new Date('2026-12-16T12:00:00Z')));
+    const collection = [...CATALOG_MAZES, daily, weekly];
+    const heritageTab = getMapCollection(collection, 'Heritage');
+    assert.deepEqual(
+      heritageTab.map((maze) => maze.id),
+      HERITAGE_MAZES.map((maze) => maze.id),
+    );
+    const all = getMapCollection(collection, 'All');
+    assert.ok(all.some((maze) => maze.id === HERITAGE_MAZES[0].id));
+    const easy = getMapCollection(collection, 'Easy');
+    assert.ok(
+      !easy.some((maze) => maze.id === HERITAGE_MAZES[0].id),
+      'Heritage maps stay out of story difficulty tabs',
+    );
+    assert.ok(MAP_COLLECTION_TABS.includes('Heritage'));
+    assert.deepEqual(MAP_COLLECTION_TABS.slice(-2), ['Daily', 'Weekly']);
+  });
+
+  await test('Earned lantern tints unlock from badges, block locked picks and survive backup', () => {
+    const storage = createMemoryStorage();
+    const baseProfile = loadProfile(storage, 'Tamil Explorer');
+    const baseCampaign = loadCampaignProgress(storage);
+
+    const freshBadges = computeUnlocks({ profile: baseProfile, campaign: baseCampaign, weeklyStreak: 0 });
+    assert.deepEqual(getUnlockedLanternColors(freshBadges), ['warm', 'ember', 'natural', 'cool', 'frost']);
+    assert.equal(isLanternColorUnlocked('moss', freshBadges), false);
+    assert.equal(isLanternColorUnlocked('royal', freshBadges), false);
+    assert.equal(isLanternColorUnlocked('starlight', freshBadges), false);
+    assert.equal(getLanternColorRequirement('moss', freshBadges), 'Complete Chapter 1 (8 mazes).');
+    assert.equal(sanitizeEquippedLanternColor('royal', freshBadges), 'warm');
+    assert.equal(sanitizeEquippedLanternColor('frost', freshBadges), 'frost');
+
+    const chapterOneIds = MAZES.slice(0, 8).map((m) => m.id);
+    const chapterOneCampaign = { ...baseCampaign, completedMapIds: chapterOneIds };
+    const chapterOneBadges = computeUnlocks({
+      profile: baseProfile,
+      campaign: chapterOneCampaign,
+      weeklyStreak: 0,
+    });
+    assert.equal(isLanternColorUnlocked('moss', chapterOneBadges), true);
+    assert.equal(sanitizeEquippedLanternColor('moss', chapterOneBadges), 'moss');
+    assert.equal(isLanternColorUnlocked('royal', chapterOneBadges), false);
+
+    const goldProfile = {
+      ...baseProfile,
+      personalBests: Object.fromEntries(
+        MAZES.slice(0, 10).map((m) => [m.id, m.parTimesMs!.gold - 1]),
+      ),
+    };
+    const collectorBadges = computeUnlocks({
+      profile: goldProfile,
+      campaign: chapterOneCampaign,
+      weeklyStreak: 0,
+    });
+    assert.equal(isLanternColorUnlocked('royal', collectorBadges), true);
+
+    const masterProfile = {
+      ...baseProfile,
+      personalBests: Object.fromEntries(MAZES.map((m) => [m.id, m.parTimesMs!.gold - 1])),
+    };
+    const masterCampaign = { ...baseCampaign, completedMapIds: MAZES.map((m) => m.id) };
+    const masterBadges = computeUnlocks({
+      profile: masterProfile,
+      campaign: masterCampaign,
+      weeklyStreak: 0,
+    });
+    assert.deepEqual(getUnlockedLanternColors(masterBadges), [
+      'warm',
+      'ember',
+      'natural',
+      'cool',
+      'frost',
+      'moss',
+      'royal',
+      'starlight',
+    ]);
+    assert.equal(sanitizeEquippedLanternColor('starlight', masterBadges), 'starlight');
+
+    // Backup round-trip preserves stars, weekly challenge and settings; older backups without stars load empty.
+    const settings = loadSettings(storage);
+    const stars = { [MAZES[0].id]: 2 as const, [MAZES[1].id]: 1 as const };
+    const weekly: WeeklyChallengeRecord = {
+      lastWeekKey: '2026-W50',
+      streak: 4,
+      bestMs: 45_000,
+    };
+    const backup = createBackup(masterProfile, masterCampaign, settings, stars, weekly);
+    const restored = importBackup(encodeBackupCode(backup));
+    assert.deepEqual(restored.stars, stars);
+    assert.equal(restored.hadStars, true);
+    assert.deepEqual(restored.weeklyChallenge, weekly);
+    const oldBackup = JSON.parse(serializeBackup(backup));
+    delete oldBackup.stars;
+    delete oldBackup.weeklyChallenge;
+    const fromOld = parseBackupInput(JSON.stringify(oldBackup));
+    assert.equal(fromOld.stars, undefined);
+    assert.equal(fromOld.weeklyChallenge, undefined);
+    const restoredOld = restoreBackup(fromOld);
+    assert.deepEqual(restoredOld.stars, {});
+    assert.equal(restoredOld.hadStars, false);
+    assert.equal(
+      restoredOld.weeklyChallenge,
+      undefined,
+      'older backups do not reset a local weekly streak',
+    );
+    const badStars = JSON.parse(serializeBackup(backup));
+    badStars.stars = { [MAZES[0].id]: 99, '../evil': 3 };
+    badStars.weeklyChallenge = { lastWeekKey: 'not-a-week', streak: -5, bestMs: 'oops' };
+    const sanitized = restoreBackup(parseBackupInput(JSON.stringify(badStars)));
+    assert.deepEqual(sanitized.stars, {});
+    assert.deepEqual(sanitized.weeklyChallenge, EMPTY_WEEKLY_RECORD);
+
+    // Restoring an earned tint onto a fresh profile clamps it at the restore layer.
+    const freshProfile = loadProfile(storage, 'Fresh Explorer');
+    const freshCampaign = loadCampaignProgress(storage);
+    const lockedBackup = createBackup(
+      freshProfile,
+      freshCampaign,
+      { ...settings, lanternColor: 'royal' },
+      {},
+      { ...EMPTY_WEEKLY_RECORD },
+    );
+    const restoredLocked = restoreBackup(parseBackupInput(serializeBackup(lockedBackup)));
+    assert.equal(restoredLocked.settings.lanternColor, 'warm');
+    const monthly = restoreBackup(
+      parseBackupInput(
+        serializeBackup({
+          ...lockedBackup,
+          weeklyChallenge: { lastWeekKey: '2026-W50', streak: 4, bestMs: 30_000 },
+        }),
+      ),
+    );
+    assert.equal(monthly.weeklyChallenge?.streak, 4);
+    assert.equal(loadWeeklyChallenge(createMemoryStorage()).streak, 0);
+    const weeklyStorage = createMemoryStorage();
+    saveWeeklyChallenge(monthly.weeklyChallenge!, weeklyStorage);
+    assert.equal(loadWeeklyChallenge(weeklyStorage).streak, 4);
+  });
+
+  await test('Haptics controller patterns, throttling and disabled/unsupported paths work', () => {
+    const firstPattern = HAPTIC_PATTERNS.success;
+    assert.ok(typeof firstPattern === 'number' ? firstPattern > 0 : firstPattern.length > 0);
+    for (const [kind, pattern] of Object.entries(HAPTIC_PATTERNS)) {
+      if (typeof pattern === 'number') assert.ok(pattern > 0, kind);
+      else assert.ok(pattern.length > 0 && pattern.every((n) => n > 0), kind);
+    }
+
+    const calls: Array<number | number[]> = [];
+    const controller = new HapticsController({
+      target: { vibrate: (pattern) => { calls.push(pattern); return true; } },
+      now: () => 1000,
+    });
+    assert.equal(controller.isSupported(), true);
+    assert.equal(controller.trigger('selection', false), false);
+    assert.equal(calls.length, 0);
+    assert.equal(controller.trigger('selection', true), true);
+    assert.equal(calls.length, 1);
+    assert.equal(controller.trigger('selection', true), false, 'same cue is throttled');
+    controller.cancel();
+    assert.equal(calls[calls.length - 1], 0);
+
+    // A second controller with advancing clock can send again.
+    let clock = 0;
+    const throttled = new HapticsController({
+      target: { vibrate: () => true },
+      now: () => clock,
+      repeatGapMs: 100,
+      minGapMs: 20,
+    });
+    assert.equal(throttled.trigger('light', true), true);
+    clock = 50;
+    assert.equal(throttled.trigger('light', true), false);
+    clock = 120;
+    assert.equal(throttled.trigger('light', true), true);
+    const unsupported = new HapticsController({ target: null });
+    assert.equal(unsupported.isSupported(), false);
+    assert.equal(unsupported.trigger('success', true), false);
+  });
+
+  await test('Screen wake lock acquires only while wanted and visible, and releases on stop', async () => {
+    let sentinelCount = 0;
+    const sentinels: Array<WakeLockSentinelLike & { released: boolean }> = [];
+    const wakeLock: WakeLockLike = {
+      request: async () => {
+        sentinelCount += 1;
+        const listeners: Array<() => void> = [];
+        const sentinel = {
+          released: false,
+          release: async () => {
+            sentinel.released = true;
+            for (const listener of listeners) listener();
+          },
+          addEventListener: (_type: 'release', listener: () => void) => listeners.push(listener),
+          removeEventListener: (_type: 'release', listener: () => void) => {
+            const index = listeners.indexOf(listener);
+            if (index >= 0) listeners.splice(index, 1);
+          },
+        };
+        sentinels.push(sentinel);
+        return sentinel;
+      },
+    };
+    let visibility: DocumentVisibilityState = 'visible';
+    const visibilityListeners: Array<() => void> = [];
+    const doc: WakeLockDocumentLike = {
+      get visibilityState() { return visibility; },
+      addEventListener: (_type: 'visibilitychange', listener: () => void) => visibilityListeners.push(listener),
+      removeEventListener: (_type: 'visibilitychange', listener: () => void) => {
+        const index = visibilityListeners.indexOf(listener);
+        if (index >= 0) visibilityListeners.splice(index, 1);
+      },
+    };
+    const controller = new ScreenWakeLockController({ wakeLock, targetDocument: doc });
+    assert.equal(controller.isSupported(), true);
+    await controller.setActive(true);
+    assert.equal(sentinelCount, 1);
+    assert.equal(controller.isHeld(), true);
+    assert.equal(sentinels[0].released, false);
+
+    // Hidden tab: platform releases the lock; returning visible re-acquires.
+    visibility = 'hidden';
+    for (const listener of [...visibilityListeners]) listener();
+    await Promise.resolve();
+    assert.equal(controller.isHeld(), false);
+    visibility = 'visible';
+    for (const listener of [...visibilityListeners]) listener();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(sentinelCount, 2);
+    assert.equal(controller.isHeld(), true);
+
+    await controller.setActive(false);
+    assert.equal(controller.isHeld(), false);
+    assert.equal(sentinels[1].released, true);
+
+    // Hidden before activation: do not request until visible again.
+    visibility = 'hidden';
+    await controller.setActive(true);
+    assert.equal(sentinelCount, 2);
+    visibility = 'visible';
+    for (const listener of [...visibilityListeners]) listener();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(sentinelCount, 3);
+    controller.dispose();
+    assert.equal(visibilityListeners.length, 0);
+    assert.equal(sentinels[2].released, true);
+
+    const noApi = new ScreenWakeLockController({ wakeLock: undefined, targetDocument: doc });
+    assert.equal(noApi.isSupported(), false);
+    await noApi.setActive(true);
+    noApi.dispose();
+  });
+
+  await test('English and Tamil string lists stay in sync, interpolate safely and fall back', () => {
+    const englishKeys = Object.keys(ENGLISH_STRINGS).sort();
+    const tamilKeys = Object.keys(TAMIL_STRINGS).sort();
+    assert.deepEqual(tamilKeys, englishKeys, 'Tamil dictionary covers every English key');
+    for (const key of englishKeys) {
+      assert.ok(ENGLISH_STRINGS[key as keyof typeof ENGLISH_STRINGS].length > 0, key);
+      assert.ok(TAMIL_STRINGS[key as keyof typeof TAMIL_STRINGS].length > 0, key);
+    }
+    assert.equal(SUPPORTED_LANGUAGES.length, 2);
+    assert.deepEqual(SUPPORTED_LANGUAGES.map((l) => l.id), ['en', 'ta']);
+    assert.notEqual(TAMIL_STRINGS['settings.title'], ENGLISH_STRINGS['settings.title']);
+    assert.equal(/[\u0B80-\u0BFF]/.test(TAMIL_STRINGS['settings.haptics']), true);
+    assert.match(TAMIL_STRINGS['heritage.title'], /[\u0B80-\u0BFF]/);
+
+    assert.equal(sanitizeLanguage('ta'), 'ta');
+    assert.equal(sanitizeLanguage('en'), 'en');
+    assert.equal(sanitizeLanguage('fr'), DEFAULT_LANGUAGE);
+    assert.equal(sanitizeLanguage(undefined), 'en');
+    assert.equal(translate('en', 'settings.lanternLocked', { requirement: 'Reach it' }), 'Locked - Reach it');
+    assert.equal(
+      translate('ta', 'settings.lanternLocked', { requirement: 'Reach it' }),
+      TAMIL_STRINGS['settings.lanternLocked'].replace('{requirement}', 'Reach it'),
+    );
+    assert.equal(translate('en', 'settings.lanternLocked'), 'Locked - {requirement}');
+
+    setLanguage('ta');
+    assert.equal(getLanguage(), 'ta');
+    assert.equal(t('settings.title'), TAMIL_STRINGS['settings.title']);
+    setLanguage('en');
+    assert.equal(t('settings.title'), 'Settings');
+  });
+
+  await test('Tamil heritage chapter cites verifiable bilingual facts and stays lazy', () => {
+    assert.ok(TAMIL_HERITAGE_FACTS.length >= 5);
+    const ids = new Set<string>();
+    const allowedHosts = new Set(['www.britannica.com', 'whc.unesco.org']);
+    for (const fact of TAMIL_HERITAGE_FACTS) {
+      assert.ok(fact.id.length > 0 && !ids.has(fact.id));
+      ids.add(fact.id);
+      assert.ok(fact.englishTitle.length > 0 && fact.tamilTitle.length > 0);
+      assert.ok(fact.body.length > 40 && fact.tamil.length > 20);
+      assert.match(fact.tamil, /[\u0B80-\u0BFF]/, fact.id);
+      const url = new URL(fact.source.url);
+      assert.equal(url.protocol, 'https:');
+      assert.ok(allowedHosts.has(url.hostname), fact.source.url);
+      assert.ok(fact.source.label.length > 0);
+    }
+    const titles = TAMIL_HERITAGE_FACTS.map((fact) => fact.englishTitle).join(' ');
+    for (const expected of ['Tamil', 'Sangam', 'Thirukkural', 'Chola', 'Mamallapuram', 'Pongal']) {
+      assert.ok(titles.includes(expected), expected);
+    }
+
+    const handbookSource = readFileSync(
+      new URL('../src/ui/SurvivalHandbookModal.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.ok(handbookSource.includes('const TOTAL_PAGES = 8'));
+    assert.ok(handbookSource.includes("import('./handbook/HandbookPage7.tsx')"));
+    assert.ok(handbookSource.includes('lazy(loadHandbookPage7)'));
+
+    const pageSource = readFileSync(
+      new URL('../src/ui/handbook/HandbookPage7.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.ok(pageSource.includes('lang="ta"'));
+    assert.ok(pageSource.includes('SOURCES'));
+    assert.ok(pageSource.includes('rel="noopener noreferrer"'));
+  });
+
+  await test('Phase 4 features are wired into the app lifecycle without source regressions', () => {
+    const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    assert.ok(appSource.includes('new ScreenWakeLockController()'));
+    assert.ok(appSource.includes("screen === 'playing' && !paused && settings.keepScreenAwake"));
+    assert.ok(appSource.includes('new HapticsController()'));
+    assert.ok(appSource.includes('recordStars(starsRef.current, mazeId, ms, undefined'));
+    assert.ok(appSource.includes('relicTotal: options?.relicTotal'));
+    assert.ok(appSource.includes('relicCollected: options?.relicCollected'));
+    assert.ok(appSource.includes('snapshot.worldState?.collectedRelicIds'));
+    assert.ok(appSource.includes('relicTotal={victoryInfo.relicTotal}'));
+    assert.ok(appSource.includes("setLanguage(loaded.language)"));
+    assert.ok(appSource.includes('sanitizeEquippedLanternColor'));
+    assert.ok(appSource.includes('saveStars(restored.stars)'));
+    assert.ok(appSource.includes('if (restored.hadStars)'));
+    assert.ok(appSource.includes('saveWeeklyChallenge(restored.weeklyChallenge)'));
+    assert.ok(appSource.includes('unlockBadges={unlockBadges}'));
+    assert.ok(appSource.includes('backupStars={stars}'));
+
+    const settingsSource = readFileSync(new URL('../src/ui/SettingsScreen.tsx', import.meta.url), 'utf8');
+    assert.ok(settingsSource.includes("updateField('language'"));
+    assert.ok(settingsSource.includes("updateField('vibration'"));
+    assert.ok(settingsSource.includes("updateField('keepScreenAwake'"));
+    assert.ok(settingsSource.includes('LANTERN_COLOR_PRESETS'));
+    assert.ok(settingsSource.includes('createBackup(backupProfile, backupCampaign, settings, backupStars)'));
+
+    const victorySource = readFileSync(new URL('../src/ui/VictoryScreen.tsx', import.meta.url), 'utf8');
+    assert.ok(
+      victorySource.includes('starCountForRun(elapsedMs, maze.parTimesMs, relicTotal, relicCollected)'),
+    );
+    assert.ok(victorySource.includes('maxStarsForMaze(relicTotal)'));
+    const mapSource = readFileSync(new URL('../src/ui/MapSelectorDrawer.tsx', import.meta.url), 'utf8');
+    assert.ok(mapSource.includes('stars?: StarMap'));
+    assert.ok(mapSource.includes('stars[maze.id]'));
+    assert.ok(mapSource.includes('maxStarsForMazeDefinition(maze)'));
+    const gameSource = readFileSync(new URL('../src/game/GameEngine.ts', import.meta.url), 'utf8');
+    assert.ok(gameSource.includes('relicTotal'));
+    assert.ok(gameSource.includes('relicCollected'));
+
+    // Existing campaign catalogue stays untouched at 30 story mazes / 8 handbook pages.
+    assert.equal(MAZES.length, 30);
+    assert.equal(HERITAGE_MAZES.length, 3);
+  });
+
+  await test('Project text files are BOM-free valid UTF-8 with no replacement/control corruption', () => {
+    const skipDirs = new Set(['node_modules', '.git', 'dist', '.wrangler', 'coverage', '.vite']);
+    const textExt = new Set([
+      '.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.css', '.html', '.toml', '.txt',
+      '.webmanifest', '.svg',
+    ]);
+    const root = new URL('../', import.meta.url);
+    const broken: string[] = [];
+    const bom: string[] = [];
+    let checked = 0;
+    const walk = (url: URL, relative: string) => {
+      for (const entry of readdirSync(url, { withFileTypes: true })) {
+        if (skipDirs.has(entry.name)) continue;
+        const childUrl = new URL(entry.name + (entry.isDirectory() ? '/' : ''), url);
+        const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walk(childUrl, childRelative);
+          continue;
+        }
+        const dot = entry.name.lastIndexOf('.');
+        const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : '';
+        if (!textExt.has(ext)) continue;
+        checked += 1;
+        const bytes = readFileSync(childUrl);
+        if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+          bom.push(childRelative);
+        }
+        try {
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          if (text.includes('\uFFFD') || text.includes('\0') || /[\u0080-\u009F]/.test(text)) {
+            broken.push(childRelative);
+          }
+        } catch {
+          broken.push(childRelative);
+        }
+      }
+    };
+    walk(root, '');
+    assert.ok(checked > 100, `scanned ${checked} text files`);
+    assert.deepEqual(bom, [], 'UTF-8 BOMs must be stripped');
+    assert.deepEqual(broken, [], 'invalid UTF-8 / replacement / control characters');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

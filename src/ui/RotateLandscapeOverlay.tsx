@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.ts';
 import { Maximize2, Smartphone } from 'lucide-react';
 
 interface RotateLandscapeOverlayProps {
@@ -36,18 +37,18 @@ export function RotateLandscapeOverlay({
         `}</style>
 
         <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#d4a037]">
-          Landscape Mode Required
+          {t('rotate.required')}
         </p>
         <h2
           id="rotate-landscape-title"
           className="font-display mt-1.5 text-lg font-bold text-[#f2ece1]"
         >
-          Please rotate your device to landscape mode.
+          {t('rotate.title')}
         </h2>
         <p className="mt-2.5 text-xs leading-relaxed text-[#9ca3af]">
           {isPlaying
-            ? 'Gameplay is paused while your screen is in portrait orientation. Turn your device sideways to resume automatically.'
-            : 'Turn your device sideways for widescreen 3D navigation and dual-thumb touch controls.'}
+            ? t('rotate.playing')
+            : t('rotate.lobby')}
         </p>
 
         {fullscreenSupported && (
@@ -57,7 +58,7 @@ export function RotateLandscapeOverlay({
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-[#d4a037] px-4 py-3 text-sm font-semibold text-[#0e1014] hover:bg-[#e2b046] whitespace-nowrap shrink-0"
           >
             <Maximize2 className="h-4 w-4 shrink-0" />
-            <span>Enter Landscape Fullscreen</span>
+            <span>{t('rotate.enter')}</span>
           </button>
         )}
       </div>

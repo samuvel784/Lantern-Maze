@@ -7,12 +7,20 @@
  *   node scripts/cspSmoke.mjs
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 
 const APP_URL = process.env.CSP_APP_URL ?? 'http://127.0.0.1:3100/';
+const TERMS_VERSION =
+  readFileSync(new URL('../src/legal/legalContent.ts', import.meta.url), 'utf8').match(
+    /export const TERMS_VERSION = '([^']+)'/,
+  )?.[1] ?? null;
+if (!TERMS_VERSION) {
+  console.error('Could not read TERMS_VERSION from src/legal/legalContent.ts');
+  process.exit(1);
+}
 const PORT = Number(process.env.CSP_CDP_PORT ?? 9226);
 const CHROME =
   process.env.CSP_CHROME ??
@@ -156,7 +164,7 @@ async function main() {
        localStorage.setItem('labyrinth_intro_seen_v1', 'true');
        localStorage.setItem('labyrinth_onboarding_done_v1', 'true');
        localStorage.setItem('lantern_terms_accepted_v1', JSON.stringify({
-         version: '2026-12-08',
+         version: ${JSON.stringify(TERMS_VERSION)},
          acceptedAt: new Date().toISOString(),
          ageGroup: '18_plus',
        }));

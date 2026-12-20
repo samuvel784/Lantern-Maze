@@ -97,6 +97,15 @@ export function sanitizeRoomCode(raw: unknown): {
   return { valid: true, value: cleaned };
 }
 
+const PROFILE_ID_PATTERN = /^EXP-[A-Z0-9]{4,16}$/;
+
+/** Random local profile id (EXP-XXXXXXXX). Invalid or missing values are omitted. */
+export function sanitizeProfileId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toUpperCase();
+  return PROFILE_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
 /**
  * Short free-form label used by world pings. Strips control characters and angle
  * brackets and masks profanity so a modified client cannot inject markup or abuse.

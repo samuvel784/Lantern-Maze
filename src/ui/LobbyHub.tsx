@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  Ban,
   BookOpen,
   Calendar,
   Check,
@@ -120,6 +121,9 @@ interface LobbyHubProps {
   mutedChatPlayerIds?: string[];
   onToggleTextMute?: (playerId: string) => void;
   onReportPlayer?: (playerId: string, playerName: string) => void;
+  /** Room players hidden by the persistent local block list. */
+  blockedPlayerIds?: string[];
+  onToggleBlockPlayer?: (playerId: string) => void;
 }
 
 const MODE_OPTIONS: {
@@ -201,6 +205,8 @@ export function LobbyHub({
   mutedChatPlayerIds = [],
   onToggleTextMute,
   onReportPlayer,
+  blockedPlayerIds = [],
+  onToggleBlockPlayer,
 }: LobbyHubProps) {
   const [codeInput, setCodeInput] = useState(inviteCode ?? '');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -536,7 +542,7 @@ export function LobbyHub({
                   <span className="font-semibold text-[#f4c55b]">Drag</span> to orbit the view ·{' '}
                   <span className="font-semibold text-[#f4c55b]">Jump</span> hops
                 </span>
-                <span>F Fullscreen ON/OFF · P Mouse Look · Esc Exit Fullscreen</span>
+                <span>Tap the top-bar buttons for Handbook, Settings and Fullscreen</span>
               </>
             ) : (
               <>
@@ -729,6 +735,7 @@ export function LobbyHub({
                     const isRoomHost = Boolean(match && match.hostId === player.id);
                     const isSelf = !match || player.id === localPlayerId;
                     const textMuted = mutedChatPlayerIds.includes(player.id);
+                    const isBlocked = blockedPlayerIds.includes(player.id);
                     const peerVoice = voiceStatus.peers[player.id];
                     const remoteMeta = peerVoiceStates[player.id];
                     const localVoiceMuted = peerVoice?.localVoiceMuted ?? false;
@@ -746,7 +753,11 @@ export function LobbyHub({
                             className="h-2 w-2 rounded-full shrink-0"
                             style={{ backgroundColor: color.css }}
                           />
-                          <span className="truncate font-medium text-[#f2ece1]">
+                          <span
+                            className={`truncate font-medium ${
+                              isBlocked ? 'text-[#9ca3af] line-through' : 'text-[#f2ece1]'
+                            }`}
+                          >
                             {player.displayName}
                           </span>
                           {isRoomHost && <Crown className="h-3 w-3 shrink-0 text-[#f4c55b]" />}
@@ -794,6 +805,28 @@ export function LobbyHub({
                                 className="flex h-5 w-5 items-center justify-center rounded border border-white/10 bg-[#0d1016] text-[#9ca3af] hover:border-[#e86a28]/60 hover:text-[#f7b08a]"
                               >
                                 <Flag className="h-2.5 w-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onToggleBlockPlayer?.(player.id)}
+                                aria-pressed={isBlocked}
+                                aria-label={
+                                  isBlocked
+                                    ? `Unblock ${player.displayName}`
+                                    : `Block ${player.displayName}`
+                                }
+                                title={
+                                  isBlocked
+                                    ? `Unblock ${player.displayName}`
+                                    : `Block ${player.displayName} (hides their chat, callouts and voice on this device)`
+                                }
+                                className={`flex h-5 w-5 items-center justify-center rounded border ${
+                                  isBlocked
+                                    ? 'border-[#e86a28]/60 bg-[#1a1210] text-[#f7b08a]'
+                                    : 'border-white/10 bg-[#0d1016] text-[#9ca3af] hover:border-[#e86a28]/60 hover:text-[#f7b08a]'
+                                }`}
+                              >
+                                <Ban className="h-2.5 w-2.5" />
                               </button>
                             </>
                           )}
