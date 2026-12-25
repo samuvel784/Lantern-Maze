@@ -16,6 +16,7 @@
     "smoke:csp": "node scripts/cspSmoke.mjs",
     "smoke:phase4": "node scripts/phase4Smoke.mjs",
     "android:sync": "npm run build && node scripts/androidSync.mjs",
+    "android:publish-apk": "node scripts/publishAndroidApk.mjs",
     "cf:dev": "npm run build && wrangler dev",
     "deploy": "npm run build && wrangler deploy",
     "licenses": "node scripts/collect-licenses.mjs",

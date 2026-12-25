@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { GAME_VERSION } from '../legal/legalContent.ts';
 import { copyText } from '../utils/clipboard.ts';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -130,6 +131,8 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
 
   const appUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/` : 'http://localhost:3000/';
+  const apkFilename = `lantern-maze-${GAME_VERSION}.apk`;
+  const apkDownloadName = `Lantern-Maze-${GAME_VERSION}.apk`;
 
   const handleCopyUrl = async () => {
     setDownloadError(null);
@@ -307,6 +310,35 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
                     </div>
                   </>
                 )}
+              </div>
+
+              {/* Option 2: Direct APK download for Android phones and tablets */}
+              <div className="rounded-xl border border-[#d4a037]/30 bg-[#0d1016] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#f2ece1]">
+                    Android APK File
+                  </span>
+                  <span className="whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-[#9ca3af]">
+                    v{GAME_VERSION} · Android 8.0+
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#c6c1b8]">
+                  Download the signed Lantern Maze app file directly and install it on your
+                  Android phone or tablet.
+                </p>
+                <a
+                  href={`/downloads/${apkFilename}`}
+                  download={apkDownloadName}
+                  className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#d4a037] px-4 py-2 text-xs font-bold text-[#0e1014] hover:bg-[#e2b046]"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Download this game (APK)</span>
+                </a>
+                <p className="text-[11px] leading-relaxed text-[#9ca3af]">
+                  After the download finishes, open the file and allow{' '}
+                  <strong>Install unknown apps</strong> for your browser if Android asks, then tap{' '}
+                  <strong>Install</strong>.
+                </p>
               </div>
             </div>
           </div>,

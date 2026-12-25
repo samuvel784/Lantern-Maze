@@ -79,6 +79,12 @@ The Android app connects to the deployed Worker from the `https://localhost` ori
 `EXTRA_ALLOWED_ORIGINS = "https://localhost"` in `wrangler.toml` when deploying. The app is also
 still an installable PWA (landscape, fullscreen, service worker).
 
+The browser game serves the signed release APK at
+`/downloads/lantern-maze-<version>.apk` (from `public/downloads/`, copied into `dist/` by
+`npm run build`) so **Settings → Install App → Download this game (APK)** downloads it directly.
+After rebuilding the Android release, run `npm run android:publish-apk` and redeploy. The APK
+is intentionally excluded from the Android WebView assets by `npm run android:sync`.
+
 `public/.well-known/assetlinks.json` now contains the permanent package name
 `com.vurka.lanternmaze` and the current release upload-key SHA-256 (only needed for Android App
 Links, not for the app to run). If Play App Signing re-signs the app, update it with the Play

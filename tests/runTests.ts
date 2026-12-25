@@ -4062,6 +4062,44 @@ async function run(): Promise<void> {
     );
   });
 
+  await test('Android APK download is published and offered in the install modal', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { version: string };
+    const apkBytes = readFileSync(
+      new URL(`../public/downloads/lantern-maze-${pkg.version}.apk`, import.meta.url),
+    );
+    assert.ok(apkBytes.length > 1_000_000, 'published APK is a full app package');
+    assert.equal(apkBytes[0], 0x50, 'published file starts with ZIP signature P');
+    assert.equal(apkBytes[1], 0x4b, 'published file starts with ZIP signature K');
+
+    const installModal = readFileSync(
+      new URL('../src/ui/PWAInstallButton.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.ok(installModal.includes('Download this game (APK)'));
+    assert.ok(installModal.includes('lantern-maze-${GAME_VERSION}.apk'));
+    assert.ok(installModal.includes('download={apkDownloadName}'));
+    assert.ok(
+      installModal.includes('handleShareUrl') && installModal.includes('<span>Share</span>'),
+      'share button remains in the download modal',
+    );
+
+    const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+    assert.ok(headers.includes('/downloads/*'));
+    assert.ok(headers.includes('application/vnd.android.package-archive'));
+    assert.ok(headers.includes('Content-Disposition: attachment'));
+
+    const syncScript = readFileSync(
+      new URL('../scripts/androidSync.mjs', import.meta.url),
+      'utf8',
+    );
+    assert.ok(
+      syncScript.includes("rmSync(path.join(assets, 'downloads')"),
+      'Android sync excludes the downloadable APK from the app bundle',
+    );
+  });
+
   // Phase 2: server-side reports, moderation auth, persistent local blocks.
   await test('ReportService stores sanitized reports, validates statuses and expires them after 30 days', async () => {
     let now = 1_700_000_000_000;

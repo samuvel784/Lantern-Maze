@@ -27,6 +27,12 @@ physical-device testing and uploading to Google Play remain your steps in Androi
 - A production-build CSP `<meta>` tag so the WebView keeps the web policy
   (`public/_headers` is not applied by Capacitor's asset server).
 - `npm run android:sync` (build + `cap sync android`, clearing stale copied chunks first).
+- `npm run android:publish-apk` copies the signed release APK to
+  `public/downloads/lantern-maze-<version>.apk` so the browser build's
+  **Download & Install Game** dialog can offer **Download this game (APK)**
+  directly alongside the existing Share/Copy Game Link buttons.
+  `android:sync` strips `downloads/` from the Android WebView assets so the app
+  does not embed a copy of its own APK.
 - This document.
 
 **Current state:** the Gradle project builds debug and signed release APKs and a signed release
@@ -161,6 +167,17 @@ unsigned. The properties file is already created on this machine.
    ```
    Outputs: `android/app/build/outputs/apk/release/app-release.apk` and
    `android/app/build/outputs/bundle/release/app-release.aab`.
+6. To publish the signed release APK on the website's download button (and
+   commit it with the next push/deploy):
+   ```powershell
+   npm run android:publish-apk
+   npm run build
+   ```
+   This verifies the APK version matches `package.json`, replaces the previous
+   APK in `public/downloads/`, and copies it into `dist/downloads/`. If you
+   changed web code, run `npm run android:sync` and rebuild the APK before
+   publishing so the downloaded APK contains the same game UI. `npm run deploy`
+   (or your Cloudflare Git deploy) is still required to put the new APK online.
 
 Bump `versionCode` in `android/app/build.gradle` for every Play upload and keep
 `versionName` in sync with the game version (`1.1.0` today). Google Play requires

@@ -26,3 +26,7 @@ if (result.status !== 0) {
   console.error(`cap sync android failed (exit code ${result.status ?? 'unknown'}).`);
   process.exit(result.status ?? 1);
 }
+
+// The downloadable APK published for the browser build must not be copied into
+// the Android app itself, or every new APK would contain the previous APK.
+rmSync(path.join(assets, 'downloads'), { recursive: true, force: true });
